@@ -1,0 +1,283 @@
+[
+  {
+    "bank": "java",
+    "category": "Java基础",
+    "questions": [
+      {
+        "id": "java-jc-001",
+        "title": "String 为什么是不可变的？StringBuilder 和 StringBuffer 有什么区别？",
+        "difficulty": "简单",
+        "tags": [
+          "Java",
+          "Java基础"
+        ],
+        "answer": "**一句话本质**：String 不可变是指对象内容不可改，任何\"修改\"都是新建对象；StringBuilder 和 StringBuffer 是可变的字符序列，区别在于 StringBuffer 方法加了 `synchronized`，线程安全但慢。\n\n## String 为什么设计成不可变\n\n- **实现上**：JDK 8 及以前内部是 `private final char[] value`，JDK 9 以后改成 `byte[]` + coder 字段（紧凑字符串 Latin-1/UTF-16）。数组是 final 且私有，类本身也是 final（不能被继承覆写），所有修改方法都返回新对象。\n- **设计上**：\n  - **字符串常量池复用**：不可变才能安全共享字面量，`\"abc\" == \"abc\"` 省内存；\n  - **hashCode 缓存**：String 缓存了 hash，做 HashMap key 时才敢用缓存值；\n  - **线程安全**：不可变对象天然线程安全；\n  - **安全性**：类名、文件路径、URL、反射参数都大量用 String，可变会有注入风险。\n\n## 三兄弟对比\n\n| 类型 | 可变性 | 线程安全 | 适用场景 |\n|---|---|---|---|\n| String | 不可变 | 安全 | 少量拼接、常量 |\n| StringBuffer | 可变 | 安全（方法级 synchronized） | 多线程共享拼接 |\n| StringBuilder | 可变 | 不安全 | 单线程大量拼接（首选） |\n\n```java\nString s = \"a\" + \"b\";        // 编译期常量折叠，等价于 \"ab\"\nfor (int i = 0; i < n; i++) s += i;  // 每次 new StringBuilder，O(n^2) 对象分配\n```\n\n**口述模板**：String 不可变靠 final 类 + 私有 final 数组实现，目的是常量池复用、hash 缓存和线程安全；循环里别用 `+` 拼字符串，单线程用 StringBuilder，多线程才考虑 StringBuffer，但一般直接用局部变量 StringBuilder 就够。\n\n**加分点**：提一句 JDK 9 的紧凑字符串（Compact Strings）和 JIT 对 `+` 的优化只对单行表达式有效，循环内无效。"
+      },
+      {
+        "id": "java-jc-002",
+        "title": "== 和 equals 有什么区别？为什么重写 equals 必须重写 hashCode？",
+        "difficulty": "简单",
+        "tags": [
+          "Java",
+          "Java基础",
+          "Java集合"
+        ],
+        "answer": "**一句话本质**：`==` 比的是\"是不是同一个东西\"（基本类型比值，引用类型比地址），`equals` 比的是\"逻辑上是否相等\"，默认实现就是 `==`，需要业务相等语义时要自己重写。\n\n## == vs equals\n\n- **基本类型**（int、long 等）：只能用 `==`，比值。\n- **引用类型**：`==` 比较堆内存地址；`equals` 看类是否重写——Object 默认 `return this == obj`，String/Integer 等已重写为按内容比较。\n\n```java\nString a = new String(\"x\"), b = new String(\"x\");\na == b        // false，两个对象\na.equals(b)   // true，内容相同\n```\n\n## equals/hashCode 约定（Effective Java 契约）\n\n1. equals 相等 ⇒ hashCode **必须**相等；\n2. hashCode 相等 ⇒ equals 不一定相等（哈希冲突允许）；\n3. equals 不等 ⇒ hashCode 最好不等（减少冲突，非强制）；\n4. equals 要满足：自反、对称、传递、一致、与 null 比较返回 false。\n\n**为什么必须一起重写**：HashMap/HashSet 先用 hashCode 定位桶，再用 equals 判断同桶元素是否重复。只重写 equals 不重写 hashCode，两个\"相等\"对象会落到不同桶，`map.contains` 直接返回 false，去重失效。\n\n```java\n@Override\npublic boolean equals(Object o) {\n    if (this == o) return true;\n    if (!(o instanceof User)) return false;\n    User u = (User) o;\n    return id == u.id;\n}\n@Override\npublic int hashCode() { return Objects.hash(id); }\n```\n\n**口述模板**：`==` 比较地址，`equals` 比较逻辑相等；哈希容器靠 hashCode 定桶、equals 查重，所以二者必须遵守\"equals 相等则 hashCode 相等\"的契约，工程上直接用 `Objects.equals/hash` 或 IDE 生成。\n\n**加分点**：提 Lombok `@EqualsAndHashCode` 以及 record（JDK 16+）自动生成二者。"
+      },
+      {
+        "id": "java-jc-003",
+        "title": "接口和抽象类有什么区别？分别适用什么场景？",
+        "difficulty": "简单",
+        "tags": [
+          "Java",
+          "Java基础"
+        ],
+        "answer": "**一句话本质**：接口定义\"能做什么\"（能力/契约，is-capable-of），抽象类定义\"是什么\"（类型层级，is-a），抽象类还能携带状态和代码复用。\n\n## 核心区别\n\n| 维度 | 接口 | 抽象类 |\n|---|---|---|\n| 继承/实现 | 类可 implements 多个；接口可 extends 多个 | 只能单继承 |\n| 字段 | 只有 `public static final` 常量 | 任意成员变量 |\n| 方法 | 抽象方法 + default/static/private（JDK 8/9+） | 抽象方法 + 普通方法均可 |\n| 构造器 | 无 | 有（子类 super 调用） |\n| 设计理念 | 行为规范、解耦 | 模板复用、部分实现 |\n\n## JDK 8 之后接口的变化\n\n- **default 方法**：允许接口带默认实现，主要为集合接口加 `stream()`、`forEach` 等服务升级不破坏旧实现；冲突时按\"类优先、更具体的接口优先\"规则。\n- **static/private 方法**（JDK 9 加 private）：方便在接口里写工具逻辑。\n- **sealed 接口**（JDK 17 正式）：`sealed interface Shape permits Circle, Rect`，限定实现范围，配合 switch 模式匹配做穷尽检查。\n\n## 选型建议\n\n- 要**多继承能力**、定义 SPI/回调契约 → 接口（Comparable、Runnable）；\n- 要**共享字段、非 public 成员、模板方法** → 抽象类（AbstractList、模板方法模式）。\n\n**口述模板**：接口是纯契约支持多实现，抽象类是半成品类支持单继承和状态复用；JDK 8 后接口有了 default 方法，二者界限模糊了一些，但语义区分没变——默认选接口，需要共享状态时再用抽象类。\n\n**加分点**：举 ArrayList 同时继承 AbstractList 又实现 List 的例子，说明两者常配合用。"
+      },
+      {
+        "id": "java-jc-004",
+        "title": "重载（Overload）和重写（Override）有什么区别？",
+        "difficulty": "简单",
+        "tags": [
+          "Java",
+          "Java基础"
+        ],
+        "answer": "**一句话本质**：重载是编译期根据参数列表选方法（静态绑定），重写是运行期根据对象实际类型选方法（动态绑定/多态）。\n\n## 对比表\n\n| 维度 | 重载 Overload | 重写 Override |\n|---|---|---|\n| 发生位置 | 同一个类（或父子类间） | 父子类之间 |\n| 方法签名 | 同名，参数列表**必须**不同 | 同名同参数（返回值可协变） |\n| 返回类型 | 无关，不能仅靠返回值区分 | 相同或是其子类（协变返回） |\n| 访问修饰符 | 任意 | 不能比父类更严格 |\n| 异常 | 任意 | 不能抛出比父类更宽的受检异常 |\n| 绑定时机 | 编译期 | 运行期（虚方法表） |\n| static/final/private | 可重载 | private/static/final 不可被重写（static 是隐藏） |\n\n```java\nclass A {\n    void print(Object o) { System.out.println(\"obj\"); }\n    void print(String s) { System.out.println(\"str\"); }   // 重载\n}\nA a = new A();\na.print(\"hi\");     // \"str\"，编译期按声明类型选最匹配签名\n\nclass B extends A {\n    @Override void print(Object o) { System.out.println(\"B\"); } // 重写\n}\n```\n\n## 两个经典坑\n\n1. **重载看声明类型不看实际类型**：`Object s = \"x\"; a.print(s)` 输出 \"obj\"，因为编译期按 Object 签名绑定。\n2. **泛型擦除导致的假重载**：`void f(List<String>)` 和 `void f(List<Integer>)` 擦除后签名相同，编译报错。\n\n**口述模板**：重载是同类中同名不同参的静态多态，编译期定死；重写是子类覆盖父类方法实现运行期多态，遵循\"两同两小一大\"原则——方法名参数相同、返回类型和抛出异常更小、访问权限更大。\n\n**加分点**：提静态方法是\"隐藏（hiding）\"而非重写，`@Override` 注解能让编译器帮忙检查签名。"
+      },
+      {
+        "id": "java-jc-005",
+        "title": "final、finally、finalize 有什么区别？",
+        "difficulty": "简单",
+        "tags": [
+          "Java",
+          "Java基础"
+        ],
+        "answer": "**一句话本质**：三者毫无关系——final 是\"不可变\"修饰符，finally 是异常处理的兜底代码块，finalize 是已废弃的对象回收前回调。\n\n## final\n\n- **修饰类**：不可被继承（String、Integer）。\n- **修饰方法**：不可被重写（private 方法隐式 final）。\n- **修饰变量**：基本类型值不可变；引用类型引用不可变，但对象内容可变。\n- **JMM 语义**：final 字段在构造函数内初始化完成前不得逸出（this 逃逸问题），保证安全发布。\n- JDK 21 里 record 的字段天然 final；`final` 局部变量还影响是否被有效捕获进 lambda（effectively final）。\n\n## finally\n\n- 与 try/catch 搭配，**无论是否异常都执行**，用于关资源。\n- 极少数不执行的情况：`System.exit()`、JVM 崩溃、线程被 kill、死循环/死锁在 try 里。\n- 若 try 和 finally 都有 return，**finally 的 return 会覆盖** try 的（不要在 finally 里 return）。\n- 现代写法优先 `try-with-resources`（AutoCloseable），比手写 finally 可靠。\n\n```java\ntry (FileInputStream in = new FileInputStream(\"a.txt\")) {\n    // 自动 close，且异常抑制到 suppressed 列表\n}\n```\n\n## finalize\n\n- `Object.finalize()`：GC 回收对象前的\"遗言\"回调，执行时机不确定、拖慢 GC、还可能复活对象。\n- **JDK 9 标记废弃，JDK 18 标记为 forRemoval**。替代品：try-with-resources、Cleaner/PhantomReference。\n\n**口述模板**：final 管不可变，finally 管资源兜底，finalize 是已被废弃的 GC 钩子；实际开发用 try-with-resources 代替 finally 关流，用 Cleaner 代替 finalize。\n\n**加分点**：提 finally 中 return 覆盖 try 的 return，以及 finally 不执行的几种极端场景。"
+      },
+      {
+        "id": "java-jc-006",
+        "title": "Java 反射的原理是什么？有哪些用途和缺点？",
+        "difficulty": "中等",
+        "tags": [
+          "Java",
+          "Java基础",
+          "JVM"
+        ],
+        "answer": "**一句话本质**：反射是在运行期通过 `Class` 对象动态获取类的元信息（字段、方法、构造器）并进行操作的能力，把编译期确定的事推迟到运行期。\n\n## 原理\n\n- JVM 加载类后在方法区（JDK 8+ 元空间）存类元数据，堆中生成一个 `java.lang.Class` 对象作为入口。\n- 获取 Class 的三种方式：`obj.getClass()`、`Foo.class`、`Class.forName(\"com.Foo\")`。\n- `Method.invoke` / `Field.set` / `Constructor.newInstance` 借助 MethodAccessor（JDK 8 是 NativeAccessor→Inflater 委派机制，JDK 9+ 改 LambdaForm）最终走 native 调用。\n- `setAccessible(true)` 绕过访问检查；模块化（JPMS）后反射非 public 成员需要 `opens` 或 `--add-opens`，否则 `InaccessibleObjectException`。\n\n```java\nClass<?> clazz = Class.forName(\"com.User\");\nObject user = clazz.getDeclaredConstructor().newInstance();\nMethod m = clazz.getDeclaredMethod(\"setName\", String.class);\nm.setAccessible(true);\nm.invoke(user, \"Tom\");\n```\n\n## 典型用途\n\n- 框架基石：Spring IOC/DI、AOP 动态代理（JDK Proxy/CGLIB）、MyBatis 的 mapper 绑定、序列化（Jackson/Fastjson）、注解处理。\n- 工具：IDE 补全、调试器、JUnit 扫描、编译期之外的操作。\n- 运行期类型信息：`instanceof`、泛型擦除后 `ParameterizedType` 拿泛型实参。\n\n## 缺点\n\n- **慢**：方法查找 + 访问检查 + 装箱开销，热路径禁用（可用 `invokeExact`/MethodHandle/缓存 Method 缓解，JIT 对反射也有 inflation 优化）。\n- **破坏封装和安全**：绕过 private，增加攻击面。\n- **可读性/重构性差**：字符串引用的成员重命名不会报错。\n\n**口述模板**：反射就是运行期拿 Class 对象当元数据入口操作类，Spring/MyBatis 全靠它；代价是性能差、破坏封装，生产代码里业务逻辑尽量不用，框架层用并配合缓存和 MethodHandle 优化。\n\n**加分点**：提 JDK 9 模块系统对反射的限制、GraalVM native-image 需要反射配置，体现踩过坑。"
+      },
+      {
+        "id": "java-jc-007",
+        "title": "Java 泛型是怎么实现的？类型擦除会带来什么问题？",
+        "difficulty": "中等",
+        "tags": [
+          "Java",
+          "Java基础"
+        ],
+        "answer": "**一句话本质**：Java 泛型是编译期语法糖——编译时做类型检查，编译后把 `<T>` 全部擦除成 Object（或上界），运行期 JVM 根本不知道 List<String> 和 List<Integer> 的区别。\n\n## 类型擦除规则\n\n- 无界 `<T>` → 擦成 `Object`；有界 `<T extends Number>` → 擦成 `Number`。\n- 调用处自动插入强转：`list.get(0)` 实际返回 Object，编译器补一个 `(String)` 强转。\n- 桥接方法（bridge method）：子类实现泛型接口时编译器合成，保证多态签名一致。\n\n```java\nList<String> a = new ArrayList<>();\nList<Integer> b = new ArrayList<>();\na.getClass() == b.getClass();   // true，运行期都是 ArrayList\n```\n\n## 擦除带来的限制\n\n1. **不能用基本类型**：`List<int>` 非法，只能 `List<Integer>`。\n2. **不能 new T() / new T[]**：运行期没有 T 的 Class；要传 `Class<T>` 或工厂。\n3. **不能 `instanceof List<String>`**：只能判断裸类型 `instanceof List<?>`。\n4. **静态成员不能用 T**：T 属于实例类型参数，static 上下文无实例。\n5. **假重载**：`f(List<String>)` 与 `f(List<Integer>)` 擦除后冲突。\n6. **数组协变 vs 泛型不变**：`List<Number>` 不能装 `List<Integer>`，靠通配符解决。\n\n## 通配符 PECS 原则\n\n- `? extends T` 上界：只读，Producer Extends；\n- `? super T` 下界：只写，Consumer Super。\n- 取泛型信息：`Field.getGenericType()`、Spring 的 `ResolvableType` 能在声明处拿到擦除前的签名。\n\n**口述模板**：Java 泛型靠编译期类型擦除实现，兼容老字节码但牺牲了运行期类型信息；所以不能 new T、不能 instanceof 泛型型、不能用基本类型；通配符记住 PECS——生产用 extends、消费用 super。\n\n**加分点**：对比 C# reified generics（运行期真类型）与 Java 的取舍；提 Project Valhalla 正研究值类型泛型消除装箱。"
+      },
+      {
+        "id": "java-jc-008",
+        "title": "Java 的异常体系是怎样的？Checked 和 Unchecked 异常有什么区别？",
+        "difficulty": "简单",
+        "tags": [
+          "Java",
+          "Java基础"
+        ],
+        "answer": "**一句话本质**：Throwable 分 Error 和 Exception 两支；Exception 再分受检异常（编译器强制处理）和非受检异常（RuntimeException，编程错误）。\n\n## 异常树\n\n```\nThrowable\n├── Error                    // JVM 级错误，不 catch：OOM、StackOverflowError、NoClassDefFoundError\n└── Exception\n    ├── RuntimeException     // 非受检：NPE、IllegalArgumentException、IndexOutOfBounds、ClassCast\n    └── 其他（IOException、SQLException...） // 受检：必须 try-catch 或 throws\n```\n\n## Checked vs Unchecked\n\n| 维度 | Checked | Unchecked |\n|---|---|---|\n| 强制处理 | 编译器检查 throws/catch | 不强制 |\n| 语义 | 外部可恢复问题（IO、网络） | 程序 bug，应当修复而非捕获 |\n| 典型 | IOException、SQLException | NPE、IllegalArgumentException |\n| 争议 | 拉胯的 throws 传染（lambda 里很痛） | Spring/MyBatis 普遍转 Unchecked |\n\n## 最佳实践\n\n- catch 最小粒度、不吞异常（`catch(Exception e){}` 是大忌）；重抛时包 `e` 保留堆栈。\n- 自定义业务异常继承 RuntimeException，配合全局 `@ExceptionHandler`。\n- `try-with-resources` 关资源；异常中 `throwable.addSuppressed` 保留被抑制的关闭异常。\n- 异常是昂贵的：填堆栈成本高，别用异常做流程控制（点名批评用异常跳循环）。\n\n**口述模板**：Java 异常分 Error 和 Exception，Exception 再分受检与非受检；受检适合外部可恢复错误但会污染签名，现代框架（Spring 的 DataAccessException）倾向统一转 Unchecked + 全局处理器；编程错误就该让它抛 RuntimeException，别 catch 了当无事发生。\n\n**加分点**：提 `NoClassDefFoundError` vs `ClassNotFoundException` 的区别（link 期 vs Class.forName），以及异常堆栈填充的开销。"
+      },
+      {
+        "id": "java-jc-009",
+        "title": "Java 是值传递还是引用传递？",
+        "difficulty": "中等",
+        "tags": [
+          "Java",
+          "Java基础"
+        ],
+        "answer": "**一句话本质**：Java **只有值传递**——基本类型传值的副本，引用类型传引用的副本（副本指向同一对象），所谓\"引用传递\"是误解。\n\n## 两种情形\n\n- **基本类型**：栈上存值本身，方法拿到的是值的拷贝，改参数不影响实参。\n- **引用类型**：栈上存的是对象地址（引用），方法拿到引用的拷贝——两个引用指向同一对象，所以能改对象内容，但不能换实参指向。\n\n```java\nvoid change(int x, StringBuilder sb, String s, int[] arr) {\n    x = 100;              // 不影响外面\n    sb.append(\"!\");       // 影响：改的是同一对象\n    s = \"new\";            // 不影响：s 指向变了，外面的引用没变\n    arr[0] = 99;          // 影响：同一数组\n    sb = new StringBuilder(\"other\"); // 重指向，对外无效\n}\n```\n\n## 为什么感觉像\"引用传递\"\n\n改的是**同一个堆对象的状态**，不是引用了再传引用（C++ 的 `T&` 才是真引用传递）。Java 里想让方法换掉调用者的引用是不可能的，只能返回新对象或用包装容器（数组/AtomicReference）。\n\n## 面试连环坑\n\n- `String s=\"a\"; f(s)` 后 s 还是 \"a\"：String 不可变 + 值传递双重原因。\n- `Integer i=5` 传参改不动：包装类不可变。\n- swap(a, b) 在 Java 里**永远写不成**（除了用数组/AtomicReference 绕）。\n\n**口述模板**：Java 一律值传递，引用类型传的是引用的副本——所以方法里能改对象字段但换不掉外面的指向；和 C++ 引用传递的本质区别就是 Java 没有\"给变量起别名\"这回事。\n\n**加分点**：补一句 this 逃逸/逃逸分析（JIT 可能把短生命周期对象栈上分配，但不改变值传递语义）。"
+      },
+      {
+        "id": "java-jc-010",
+        "title": "Integer 缓存机制是什么？`Integer.valueOf(127)` 和 `new Integer(127)` 相等吗？",
+        "difficulty": "中等",
+        "tags": [
+          "Java",
+          "Java基础"
+        ],
+        "answer": "**一句话本质**：Integer 对 -128~127 的装箱结果做了对象池缓存，缓存内 `==` 为 true，超出范围每次新建对象；`new Integer()` 不走缓存永远是新对象（且该构造器自 JDK 9 起废弃）。\n\n## 源码逻辑\n\n```java\npublic static Integer valueOf(int i) {\n    if (i >= IntegerCache.low && i <= IntegerCache.high)\n        return IntegerCache.cache[i + (-low)];   // 直接拿池里对象\n    return new Integer(i);\n}\n```\n\n- 默认缓存范围 **-128 ~ 127**，上限可用 `-XX:AutoBoxCacheMax=<size>` 调整，范围在 VM 启动时固化到 `IntegerCache.cache`。\n- 自动装箱 `Integer a = 127` 编译成 `Integer.valueOf(127)`。\n\n## 经典陷阱\n\n```java\nInteger a = 127, b = 127;\na == b                 // true，同一个缓存对象\nInteger c = 128, d = 128;\nc == d                 // false，超出缓存是新对象\nnew Integer(127) == a  // false，new 不走缓存\nc == 128               // true，与 int 比较时自动拆箱比值\nObjects.equals(c, d)   // true，永远用 equals 比包装类\n```\n\n## 其他包装类的缓存\n\n- Byte：全量缓存 -128~127（就是全部值域）；\n- Short/Character：缓存 -128~127（Character 是 0~127）；\n- Long：缓存 -128~127；\n- Boolean：TRUE/FALSE 两个常量；\n- Double/Float：**不缓存**（区间实数无限）。\n\n**口述模板**：Integer 靠 valueOf 内部的 IntegerCache 缓存了 -128 到 127 的对象，所以 `Integer a=127; Integer b=127` 用 `==` 比是 true，128 就是 false；结论一句话——包装类比较永远用 equals 或 Objects.equals，`==` 必踩坑。\n\n**加分点**：提 `-XX:AutoBoxCacheMax`、JDK 9 废弃 `new Integer()`、以及自动装箱/拆箱带来的 NPE（null 包装类参与运算）。"
+      },
+      {
+        "id": "java-jc-011",
+        "title": "BIO、NIO、AIO 有什么区别？Java 序列化是怎么回事？",
+        "difficulty": "中等",
+        "tags": [
+          "Java",
+          "Java基础"
+        ],
+        "answer": "**一句话本质**：三者是 Java IO 模型演进——BIO 一连接一线程同步阻塞，NIO 多路复用单线程管多连接，AIO 回调式异步但 Linux 下底层还是 epoll，实际工程几乎都用基于 NIO 的 Netty。\n\n## 三种 IO 模型\n\n| 模型 | JDK | 关键类 | 工作方式 | 适用 |\n|---|---|---|---|---|\n| BIO | 1.0 | ServerSocket/Socket/流 | 每连接一个线程，read 阻塞 | 连接少且固定 |\n| NIO | 1.4 | Channel/Buffer/Selector | Reactor：Selector 轮询就绪事件，少数线程管万级连接 | 高并发长连接 |\n| AIO | 7 | AsynchronousSocketChannel | Proactor：注册回调，OS 完成再通知 | Windows IOCP 才真异步，Linux 上是 epoll 包装 |\n\n- NIO 三大件：**Buffer**（flip 读写切换）、**Channel**（双向）、**Selector**（epoll 多路复用）。\n- 框架层 Netty 屏蔽了 NIO 的 ByteBuffer 水位线、空轮询 bug 等复杂度。\n\n## Java 序列化\n\n- `Serializable` + `ObjectOutputStream`：把对象图转字节流；`serialVersionUID` 不一致反序列化直接 `InvalidClassException`。\n- 字段控制：`transient` 不序列化、`static` 不属于对象；自定义可写 `writeObject/readObject`、Externalizable。\n- **安全问题**：原生反序列化链是著名漏洞温床（fastjson/commons-collections gadget），生产上优先 JSON/Protobuf。\n- 替代方案：Jackson/Fastjson2（JSON）、Protobuf/Kryo（二进制，跨语言/高性能）。\n\n**口述模板**：BIO 是阻塞一连接一线程，NIO 用 Selector 多路复用提升连接密度，AIO 是回调式但 Linux 下收益有限；序列化注意 serialVersionUID 和 transient，生产环境能不用原生序列化就不用——安全和性能都不如 JSON/Protobuf。\n\n**加分点**：提 Netty 为什么选 NIO 不选 AIO（Linux AIO 无内核级支持），以及序列化协议的字段演进兼容性。"
+      },
+      {
+        "id": "java-jc-012",
+        "title": "JDK 8 的 Stream 和 Optional 有哪些常见问题？",
+        "difficulty": "中等",
+        "tags": [
+          "Java",
+          "Java基础"
+        ],
+        "answer": "**一句话本质**：Stream 是声明式数据流水线（懒执行 + endo 迭代），Optional 是显式的\"可能为空\"容器；两者好用但有性能边界和语义误区的坑。\n\n## Stream 常见问题\n\n- **只能消费一次**：复用同一个 Stream 抛 `IllegalStateException: stream has already been operated upon`。\n- **懒执行**：没有终止操作（collect/forEach/reduce），中间操作（map/filter）一行都不会跑。\n- **parallelStream 慎用**：底层共用 ForkJoinPool.commonPool，阻塞任务会拖垮全局池；数据量小 + 装箱开销时并行反而慢。\n- **装箱拆箱开销**：`Stream<Integer>` 的 sum 先拆箱；优先 IntStream/LongStream。\n- **顺序语义**：sorted/distinct 是有状态中间操作，在大并行流下性能差。\n- **副作用**：map/filter 里改外部集合是反模式；peek 只用于调试。\n\n```java\nList<String> names = users.stream()\n        .filter(u -> u.getAge() > 18)\n        .map(User::getName)\n        .distinct()\n        .sorted()\n        .collect(Collectors.toList());\n// JDK 16+: .toList() 返回不可变 List\n```\n\n## Optional 正确用法\n\n- **定位是方法返回值**，不该当字段（不能序列化）、方法参数、集合元素。\n- `map`/`flatMap` 区别：map 会把 Optional 再包一层，函数本身返回 Optional 时用 flatMap。\n- `orElse` vs `orElseGet`：**orElse 的参数无条件求值**（哪怕值存在也会调方法），重操作要用 orElseGet 传 Supplier。\n- 别写 `opt.get()` 裸调——和 null 一样炸；用 `orElseThrow`/`ifPresent` 链式。\n- `Optional.ofNullable` 包可能为 null 的值；`Optional.of` 遇 null 直接 NPE。\n\n```java\nString city = Optional.ofNullable(user)\n        .map(User::getAddress)\n        .map(Address::getCity)\n        .orElse(\"未知\");\n```\n\n**口述模板**：Stream 记三点——一次性、懒执行、parallel 慎用；Optional 是返回值语义的\"空\"标记，记住 orElse 和 orElseGet 的区别（前者总会求值），别拿它当字段和参数。\n\n**加分点**：提 `Collectors.toMap` 的 key 重复抛异常、value 不允许 null 的坑；JDK 9 的 `Optional.stream()` 可做 `flatMap(Optional::stream)`。"
+      },
+      {
+        "id": "java-jc-013",
+        "title": "JDK 9 到 21 有哪些值得说的新特性？",
+        "difficulty": "中等",
+        "tags": [
+          "Java",
+          "Java基础",
+          "JVM"
+        ],
+        "answer": "**一句话本质**：JDK 9 之后的演进主线是\"语言减负 + 并发升级 + JVM 工程化\"——var/record/sealed 简化代码，虚拟线程重构并发模型，模块化/ZGC/Graal 优化运行时。\n\n## 按版本挑重点\n\n- **JDK 9**：JPMS 模块化（强封装，反射受限）；`List.of/Map.of` 不可变集合工厂；接口 private 方法；改进 Stream（takeWhile/dropWhile/ofNullable）；String 底层改 byte[]（紧凑字符串）。\n- **JDK 10**：`var` 局部变量类型推断（只能局部变量，保持类型安全）。\n- **JDK 11（LTS）**：`HttpClient` 标准库（支持 HTTP/2/WebSocket）；String 新 API（isBlank/lines/repeat）；ZGC 实验性；**移除 Java EE 模块**（javax.xml.bind 等，老项目升级痛点）。\n- **JDK 14/15**：`instanceof` 模式匹配预览、`switch` 表达式（箭头语法、yield 返回值）、文本块（三引号多行字符串）、Records 预览。\n- **JDK 16/17（LTS）**：`record` 正式、`sealed` 类正式、`instanceof` 模式匹配正式；强封装 JDK 内部 API。\n- **JDK 18**：默认 UTF-8 编码（告别平台编码坑）。\n- **JDK 19/20/21（LTS）**：**虚拟线程正式（JEP 444）**、结构化并发预览、`Thread.sleep` 外新并发范式；switch 模式匹配正式、分代 ZGC。\n\n## 明星特性速览\n\n```java\nrecord User(Long id, String name) {}            // 一行搞定 DTO，自动生成 equals/hashCode/toString\nsealed interface Shape permits Circle, Rect {}  // 限定实现，配合 switch 穷尽\n\ntry (var scope = Executors.newVirtualThreadPerTaskExecutor()) {\n    for (var task : tasks) scope.submit(task);  // 一请求一虚拟线程，百万级并发无压力\n}\n```\n\n虚拟线程：JDK 21 正式，由 JVM 调度（Continuation 挂起恢复），阻塞不再占用平台线程，Tomcat/Netty/Spring Boot 3.2+ 已支持——**让\"一请求一线程\"模型回归**，但注意 synchronized 钉住（pinning）和池化资源（DB 连接）仍是瓶颈。\n\n**口述模板**：按\"语言特性（var/record/sealed/模式匹配）→ IO 与工具（HttpClient、List.of）→ 并发革命（虚拟线程、结构化并发）→ JVM 工程化（JPMS、ZGC、默认 UTF-8）\"四条线说，最后落脚到 LTS：JDK 17 是当前主流，21 开始吃虚拟线程红利。\n\n**加分点**：提 Spring Boot 3 要求 JDK 17、虚拟线程 pinning 的排查（`-Djdk.tracePinnedThreads`），以及 Loom 为什么不完全替代响应式（背压、上下文传播各有取舍）。"
+      },
+      {
+        "id": "java-jc-014",
+        "title": "什么是 fail-fast 机制？它是怎么实现的？",
+        "difficulty": "中等",
+        "tags": [
+          "Java",
+          "Java基础",
+          "Java集合"
+        ],
+        "answer": "**一句话本质**：fail-fast 是集合在遍历期间发现被\"结构性修改\"后立即抛 `ConcurrentModificationException` 的乐观保护机制——它只能尽早暴露 bug，不是线程安全保证。\n\n## 实现原理\n\n- ArrayList/HashMap 等维护一个 `modCount`，每次 add/remove/clear 等结构性修改都会 `modCount++`。\n- 迭代器创建时缓存 `expectedModCount = modCount`，每次 `next()`/`hasNext()` 先比对两者，不等就抛异常。\n- 注意：迭代器自己的 `remove()` 会同步更新 expectedModCount，所以**遍历中删除要用 Iterator.remove**。\n\n```java\nList<String> list = new ArrayList<>(List.of(\"a\", \"b\", \"c\"));\nfor (String s : list) {           // 增强 for 底层就是迭代器\n    if (\"b\".equals(s)) list.remove(s);   // ConcurrentModificationException\n}\n// 正确做法：\nlist.removeIf(\"b\"::equals);        // 或 it.remove() / JDK8 removeIf\n```\n\n## 关键边界\n\n- **单线程也会触发**：不是并发专属，上面代码单线程即炸。\n- **是 best-effort 而非保证**：modCount 检查没有同步语义，极端并发下可能漏检；javadoc 明说不能依赖它做正确性判断。\n- **对 HashMap 的遍历**：`entrySet().iterator()` 同样检查 modCount；但 put 触发的 resize 属于结构性修改也会触发。\n- **对应物 fail-safe**：CopyOnWriteArrayList/JUC 并发容器的迭代器遍历的是快照/弱一致视图，不会抛 CME，但也看不到最新修改。\n\n## 实践结论\n\n- 遍历时想删元素：用 `Iterator.remove()`、`removeIf`、或先收集再批量删。\n- 并发场景：用 ConcurrentHashMap/CopyOnWriteArrayList 这类\"弱一致迭代器\"，别指望 fail-fast 帮你检测并发。\n\n**口述模板**：fail-fast 就是迭代器持有一份 expectedModCount，集合结构变了 modCount 变了，下次 next 比对失败直接抛异常；它是开发期的 bug 探测器不是并发保护，正确姿势是 Iterator.remove/removeIf，并发下用 JUC 容器的弱一致迭代器。\n\n**加分点**：分清 fail-fast（抛异常）与 fail-safe/weakly consistent（不抛、可能读旧数据）的语义差别，顺带引出 ConcurrentHashMap 迭代器设计。"
+      }
+    ]
+  },
+  {
+    "bank": "java",
+    "category": "Java集合",
+    "questions": [
+      {
+        "id": "java-jc-015",
+        "title": "HashMap 的底层原理是什么？",
+        "difficulty": "中等",
+        "tags": [
+          "Java",
+          "Java集合"
+        ],
+        "answer": "**一句话本质**：HashMap = 哈希桶数组 + 链表 + 红黑树（JDK 8），靠 `hash & (n-1)` 定位桶、equals 解决冲突，负载因子 0.75 触发翻倍扩容。\n\n## 结构\n\n- `Node<K,V>[] table`：桶数组，容量总是 2 的幂。\n- 桶内元素 ≤7 且数组 <64 时是**链表**；链表 ≥8 且数组 ≥64 时**树化**为红黑树（TreeNode）；树节点 ≤6 时**退化**回链表。\n- 关键常量：`DEFAULT_CAPACITY=16`、`LOAD_FACTOR=0.75`、`TREEIFY_THRESHOLD=8`、`UNTREEIFY=6`、`MIN_TREEIFY_CAPACITY=64`。\n\n## put 流程（JDK 8）\n\n```java\nhash(key) = h ^ (h >>> 16)          // 高位扰动，让高位参与取模\nindex = (n - 1) & hash              // 相当于 hash % n，但更快\n```\n\n1. table 为空则先 lazy 初始化（resize）。\n2. 定位桶：空桶直接插新节点。\n3. 桶非空：若首节点命中（hash 相同且 equals）→ 覆盖 value；否则遍历链表/红黑树找，找不到就尾插到链表。\n4. 链表长度达到 8：若数组 <64 先扩容；≥64 才树化。\n5. `++size > threshold`（容量×0.75）→ resize 翻倍。\n\n## get 流程\n\n同一定位 → 先比 hash 再比 equals，命中返回；树化后查找 O(log n)。\n\n## 为什么取模用 `&`\n\n`n` 是 2 的幂时 `hash % n == hash & (n-1)`，位运算快且天然均匀——这也是容量必须 2 的幂的根本原因；`hash()` 再把高 16 位异或下来，让高位也参与低位取模，减少碰撞。\n\n**口述模板**：HashMap 用数组+链表+红黑树，key 先 hash 扰动再 `& (n-1)` 定桶；冲突挂链表，8 转树、6 退化，0.75 扩容翻倍；1.8 相比 1.7 多了红黑树和尾插法，并发还是不行，要多线程用 ConcurrentHashMap。\n\n**加分点**：提树化的两个前置条件（链表≥8 且容量≥64，否则优先扩容）——这是很多人背漏的细节。"
+      },
+      {
+        "id": "java-jc-016",
+        "title": "ConcurrentHashMap 在 JDK 1.7 和 1.8 有什么区别？",
+        "difficulty": "困难",
+        "tags": [
+          "Java",
+          "Java集合",
+          "并发"
+        ],
+        "answer": "**一句话本质**：1.7 用 Segment 分段锁（锁粗粒度桶组），1.8 改成 CAS + synchronized 锁单个桶头节点，并发度从\"段数\"提升为\"桶数\"，并引入红黑树和 CounterCell 计数。\n\n## JDK 1.7：Segment 分段锁\n\n- 结构：`Segment[]`（继承 ReentrantLock）+ 每段一个 HashEntry 数组，相当于 N 个小 HashMap。\n- 并发度 = segment 数（默认 16），写锁锁住一段，读不加锁（value 用 volatile 保证可见性）；size() 先无锁多算几次，不一致再加全段锁。\n- 缺点：内存膨胀、锁粒度还是粗、遍历要全局锁。\n\n## JDK 1.8：CAS + synchronized\n\n- 结构回归 HashMap：Node 数组 + 链表 + 红黑树。\n- **写入**：桶头为 null → CAS 插入；桶头非空 → `synchronized` 锁桶头节点，链表尾插或树插。\n- **读取**：完全无锁，靠 volatile 的 Node.val/next 保证可见性。\n- **扩容**：多线程协助扩容——工作线程遇到 `ForwardingNode`（fwd 占位节点）会帮忙搬运，而非阻塞。\n- **size 统计**：LongAdder 思想的 CounterCell 分片计数，避免单点竞争。\n- **key/value 不允许 null**：并发下 get 返回 null 无法区分\"不存在\"和\"值为 null\"（contains 二义性）。\n\n```java\n// JDK8 put 核心伪码\nif (tabAt(tab, i) == null)\n    casTabAt(tab, i, null, new Node(...));   // CAS 建头\nelse\n    synchronized (f = tabAt(tab, i)) {        // 锁桶头\n        // 链表尾插 / 树插 / 覆盖\n    }\n```\n\n## 对比表\n\n| 维度 | 1.7 | 1.8 |\n|---|---|---|\n| 锁粒度 | Segment（默认 16 段） | 单个桶头 |\n| 锁类型 | ReentrantLock | CAS + synchronized |\n| 扩容 | 段内迁移 | 多线程协助 + ForwardingNode |\n| size | 分段统计 | baseCount + CounterCell |\n| 链表过长 | 一直链表 | 树化红黑树 |\n\n**口述模板**：1.7 是 16 个带锁的小 HashMap，1.8 抛弃分段锁改成 CAS 建头 + synchronized 锁桶头，配合协助扩容和 CounterCell 计数，并发度和内存利用率都更好；记关键词：Segment 废除、CAS、synchronized、ForwardingNode、CounterCell。\n\n**加分点**：提为什么不允许 null（contains 二义性）、synchronized 在 JDK6 后锁优化的底气，以及 LongAdder 在高并发计数中的分片思想。"
+      },
+      {
+        "id": "java-jc-017",
+        "title": "JDK 8 为什么给 HashMap 引入红黑树？",
+        "difficulty": "中等",
+        "tags": [
+          "Java",
+          "Java集合"
+        ],
+        "answer": "**一句话本质**：为了解决哈希冲突恶化时链表退化成 O(n) 查询的性能与安全双重问题——红黑树把单桶查找压到 O(log n)，还能抵御 hash 碰撞攻击。\n\n## 1.7 的痛点\n\n- 冲突多时链表查询退化成 O(n)，最坏全哈希到一个桶（构造 hash 碰撞字符串即可 DoS——\"哈希洪水攻击\"）。\n- 链表顺序无关 key 内容，长链上每次 get 都要全程遍历。\n\n## 红黑树选型理由\n\n- **为什么不是 AVL**：AVL 更平衡但插入/删除旋转次数多；红黑树靠\"不严格平衡 + 着色约束\"换更少的结构调整，哈希桶里写多于读（put 触发链变树），综合更优。\n- **为什么不是跳表/B+树**：桶内数据量小、内存局部性差，复杂结构开销不划算。\n- 红黑树性质：根黑、红节点子必黑、任意路径黑高一致 → 最长路径 ≤ 2 倍最短，保证 O(log n)。\n\n## 阈值设计（8 和 6）\n\n- 单个桶内链表长度服从泊松分布，长度为 8 的概率约 0.00000006——基本不可能命中，树化是\"兜底\"而非常态。\n- **≥8 转树，≤6 退化**：中间留 7 做缓冲，避免在边界反复转换。\n- **前提：数组 ≥64**（`MIN_TREEIFY_CAPACITY`）——小表冲突优先扩容而非树化，扩容本身能打散冲突。\n\n## 实际收益\n\n- 攻击场景：构造同 hash 的 key 让链表千级，get 从 O(n) 降到 O(log n)。\n- 正常业务几乎不触发，是\"保险丝\"设计。\n\n**口述模板**：1.7 冲突严重退化成链表 O(n)，还有哈希碰撞 DoS 风险；1.8 在链表 ≥8 且数组 ≥64 时转红黑树，查找 O(log n)，6 退化留缓冲带；红黑树比 AVL 写得少、比跳表省内存，这个平衡是工程权衡。\n\n**加分点**：提泊松分布算出阈值 8、`MIN_TREEIFY_CAPACITY=64` 的扩容优先策略。"
+      },
+      {
+        "id": "java-jc-018",
+        "title": "除了红黑树，JDK 8 对 HashMap 还做了哪些改动？",
+        "difficulty": "困难",
+        "tags": [
+          "Java",
+          "Java集合"
+        ],
+        "answer": "**一句话本质**：JDK 8 对 HashMap 是系统性重构——hash 扰动简化、尾插法、扩容优化、懒初始化、Node 改名，每一项都在解决 1.7 的具体问题。\n\n## 逐项改动\n\n1. **hash 扰动函数简化**：1.7 做 4 次扰动（9 次位运算），1.8 只做 `h ^ (h >>> 16)` 一次——高位异或到低位，配合 `& (n-1)` 已够均匀。\n2. **插入方式：头插 → 尾插**：1.7 头插在并发 resize 下会形成环形链表死循环；1.8 尾插 + 扩容保持相对顺序，根治死循环（但仍非线程安全，可能丢数据）。\n3. **扩容优化**：1.7 对每个节点重新 `indexFor`；1.8 利用 `e.hash & oldCap` 判断——结果为 0 留在原位，为 1 移到 `原位置 + oldCap`，省去重 hash。\n4. **懒初始化**：1.7 构造时就分配数组；1.8 第一次 put 才 resize 初始化 table，空 HashMap 几乎零开销。\n5. **Entry → Node 改名**：内部类 `Entry` 改 `Node`，并新增 `TreeNode`（继承 LinkedHashMap.Entry，支持树形态）。\n6. **树化阈值联动**：链表 ≥8 但数组 <64 时**优先扩容**而非树化（见 `treeifyBin`），小表冲突多说明该扩容。\n7. **API 增强**：`computeIfAbsent/merge/getOrDefault/forEach` 等函数式方法；`computeIfAbsent` 还能做\"没有就建\"的原子操作（虽非线程安全 Map）。\n8. **死循环消失但丢数据仍在**：并发 put 可能覆盖/丢失，`size` 不可靠——所以并发还是要 ConcurrentHashMap。\n\n```java\n// 1.8 扩容时的位置判断（不重新 hash 整个 key）\nif ((e.hash & oldCap) == 0)   // 原索引位\nelse                           // 原索引 + oldCap\n```\n\n**口述模板**：1.8 除了红黑树还有：hash 一次扰动代替多次、头插改尾插治死循环、扩容用 `hash & oldCap` 判断去留、数组懒初始化、Entry 改 Node、提供 computeIfAbsent 等新 API；一句话——1.8 把 1.7 的性能和并发隐患系统性修了一遍，但本质还是非线程安全。\n\n**加分点**：说出\"扩容位置判断位运算\"原理和\"树化优先扩容\"策略，面试官会知道你看过源码。"
+      },
+      {
+        "id": "java-jc-019",
+        "title": "Java 有哪些常见的集合类？",
+        "difficulty": "简单",
+        "tags": [
+          "Java",
+          "Java集合"
+        ],
+        "answer": "**一句话本质**：两大接口分支——Collection（List/Set/Queue）和 Map；选型看\"有序否、去重否、线程安全否、查询/增删谁多\"。\n\n## List（有序可重复）\n\n- `ArrayList`：动态数组，随机访问 O(1)，增删 O(n)，扩容 1.5 倍。\n- `LinkedList`：双向链表，头尾操作 O(1)，随机访问 O(n)，还实现 Deque 可当栈/队列。\n- `Vector`/`Stack`：方法级 synchronized 的老实现，**基本淘汰**（并发用 JUC）。\n- `CopyOnWriteArrayList`：写时复制，读不加锁，适合读多写少（监听器列表）。\n\n## Set（去重）\n\n- `HashSet`：底层就是 HashMap，value 填 PRESENT 占位。\n- `LinkedHashSet`：LinkedHashMap 实现，保留插入序。\n- `TreeSet`：TreeMap 实现，红黑树自动排序，O(log n)。\n- `EnumSet`：枚举专用位向量，极快。\n\n## Map\n\n- `HashMap`：无序哈希表（重点面试对象）。\n- `LinkedHashMap`：HashMap + 双向链表保留插入/访问序，LRU 就靠它的 `accessOrder + removeEldestEntry`。\n- `TreeMap`：红黑树有序（按 key 排序），实现 NavigableMap。\n- `Hashtable`：全方法 synchronized，不允许 null，**淘汰**。\n- `ConcurrentHashMap`：并发首选，分段锁→CAS+桶锁演进。\n- `Properties`：配置文件，`EnumMap`：枚举 key 专用数组。\n\n## Queue/Deque\n\n- `ArrayDeque`：循环数组双端队列，**官方推荐替代 Stack**。\n- `PriorityQueue`：堆，按优先级出队。\n- `LinkedList` 也可当队列；阻塞队列 `ArrayBlockingQueue/LinkedBlockingQueue/SynchronousQueue` 属 JUC。\n\n**口述模板**：List 记 ArrayList/LinkedList/CopyOnWrite，Set 记 Hash/LinkedHash/Tree 三档有序性，Map 记 HashMap/TreeMap/LinkedHashMap/ConcurrentHashMap，Queue 记 ArrayDeque 和 PriorityQueue；选型就说四个关键词——有序、去重、并发、性能特征。\n\n**加分点**：提 `Collections.unmodifiableXxx` 包装和 JDK 9 `List.of` 不可变集合，体现工程实践。"
+      },
+      {
+        "id": "java-jc-020",
+        "title": "ArrayList 和 LinkedList 有什么区别？ArrayList 怎么扩容？",
+        "difficulty": "简单",
+        "tags": [
+          "Java",
+          "Java集合"
+        ],
+        "answer": "**一句话本质**：ArrayList 是动态数组（连续内存、随机访问快），LinkedList 是双向链表（节点离散、头尾操作快）——但实践中 ArrayList 几乎全面胜出，LinkedList 只在纯头尾操作队列场景可考虑。\n\n## 对比\n\n| 维度 | ArrayList | LinkedList |\n|---|---|---|\n| 底层 | `Object[]` 数组 | 双向链表 Node |\n| 随机访问 get(i) | O(1) | O(n) |\n| 尾部 add | 均摊 O(1)（扩容时 O(n)） | O(1) |\n| 中间插入/删除 | O(n) 搬数组 | O(1) 改指针（但要先 O(n) 找位置） |\n| 内存 | 数组连续、缓存友好 | 每节点额外前后指针，缓存不友好 |\n| for-each | 快（连续） | 每次 next 也 OK，但随机 get 灾难 |\n\n**关键真相**：LinkedList 的 O(1) 插入前提是\"已经拿到节点\"，而`list.get(i)` 定位本身就要 O(n)——所以\"链表插入快\"在带索引操作时并不成立，ArrayList 反而靠 CPU 缓存预取整体更快。\n\n## ArrayList 扩容机制\n\n```java\nint newCapacity = oldCapacity + (oldCapacity >> 1);  // 1.5 倍\nelementData = Arrays.copyOf(elementData, newCapacity); // 拷贝数组\n```\n\n- 默认容量 10（首次 add 时懒初始化），不够就扩到 **old + old/2 ≈ 1.5 倍**。\n- 扩容用 `Arrays.copyOf` → 底层 `System.arraycopy`（native 拷贝），仍是一次性大数组复制。\n- `ensureCapacity(n)` 可预估容量减少多次扩容；`trimToSize` 收缩内存。\n\n**口述模板**：ArrayList 数组 O(1) 随机访问、1.5 倍扩容拷贝；LinkedList 链表头尾 O(1)，但带索引操作定位就要 O(n)，加上缓存不友好，业务里几乎全用 ArrayList；队列需求用 ArrayDeque 别用 LinkedList。\n\n**加分点**：指出\"LinkedList 插入 O(1) 是伪命题\"（定位已花 O(n)）和 CPU 缓存行对数组遍历的加成。"
+      },
+      {
+        "id": "java-jc-021",
+        "title": "HashMap、Hashtable、ConcurrentHashMap 有什么区别？",
+        "difficulty": "中等",
+        "tags": [
+          "Java",
+          "Java集合",
+          "并发"
+        ],
+        "answer": "**一句话本质**：三者都是哈希表——HashMap 快但不安全，Hashtable 是加了全局锁的老古董，ConcurrentHashMap 用 CAS+细粒度锁做到真正的并发读写。\n\n## 对比表\n\n| 维度 | HashMap | Hashtable | ConcurrentHashMap |\n|---|---|---|---|\n| 线程安全 | 否 | 全方法 synchronized | CAS + synchronized 桶锁 |\n| null key/value | 允许一个 null key | **都不允许** | **都不允许** |\n| 并发度 | — | 1（全局锁） | 桶级（近似 n） |\n| 迭代器 | fail-fast | fail-fast | 弱一致（不抛 CME） |\n| 继承 | AbstractMap | Dictionary（遗留） | AbstractMap |\n| 现状 | 主力 | 废弃（Properties 还继承它） | 并发主力 |\n\n## 为什么不给 Hashtable/CHM 存 null\n\n- Hashtable：历史设计 + synchronized 方法返回 null 有歧义，干脆禁了。\n- ConcurrentHashMap：并发下 `get` 返回 null 无法区分\"没这个 key\"还是\"value 真是 null\"——`map.contains` 在并发场景本身不可靠，于是从源头禁止。\n\n## 各自适用场景\n\n- 单线程/方法内局部 Map → HashMap。\n- 多线程共享 → ConcurrentHashMap（`computeIfAbsent`/`merge` 原子操作很香）。\n- 需要 synchronized 包装偶尔用 `Collections.synchronizedMap`，但那是整表锁，性能不如 CHM。\n- Hashtable 只在维护老代码/Properties 配置时遇到。\n\n```java\n// CHM 的经典原子操作\nmap.computeIfAbsent(key, k -> new ArrayList<>()).add(v);\nmap.merge(word, 1, Integer::sum);   // 词频统计\n```\n\n**口述模板**：HashMap 单线程最快，Hashtable 全表 synchronized 已被淘汰，ConcurrentHashMap 在 JDK8 用 CAS+桶头锁做到近似无锁读、细粒度写锁，还不允许 null 避免 contains 二义性；选型一句话：并发用 CHM，别碰 Hashtable。\n\n**加分点**：提 CHM 读操作为什么能无锁（volatile Node）、`Collections.synchronizedMap` 为什么不行（锁对象单一）。"
+      },
+      {
+        "id": "java-jc-022",
+        "title": "HashMap 的扩容机制是怎样的？JDK 7 为什么会出现死循环？",
+        "difficulty": "困难",
+        "tags": [
+          "Java",
+          "Java集合",
+          "并发"
+        ],
+        "answer": "**一句话本质**：扩容就是把桶数组翻倍（2 的幂）并重新分布节点；JDK 7 死循环源于**头插法 + 并发 resize**——两个线程对同一条链做逆序迁移，可能把单向链表接成环。\n\n## 扩容机制（JDK 8）\n\n- 触发：`size > capacity * loadFactor`（默认 16×0.75=12）。\n- 动作：newCap 翻倍到 32，threshold 同步翻倍；遍历旧桶迁移。\n- **关键优化**：2 的幂扩容下，节点新位置只有两种可能——**原索引** 或 **原索引 + oldCap**，用 `e.hash & oldCap` 一位判断：\n  - 结果为 0 → 留在低位桶（loHead/loTail 链）；\n  - 结果为 1 → 移到高位桶（hiHead/hiTail 链）；\n  - 尾插保持相对顺序，不用重算完整 hash。\n\n```java\nif ((e.hash & oldCap) == 0) { loTail.next = e; }\nelse                        { hiTail.next = e; }\n```\n\n## JDK 7 死循环成因\n\n1. 7 的 transfer 用**头插法**：`e.next = newTable[i]`，并发时线程 A 把 a→b 迁成 b→a，线程 B 残留引用把 a.next 又指回 b，形成 a↔b 环。\n2. 环上 get 一个不存在的 key：沿链表 next 永不 null，**CPU 100% 死循环**。\n3. 根本原因是并发下\"非原子扩容 + 逆序迁移破坏单向性\"。\n\n## JDK 8 怎么解决的\n\n- 尾插法保持迁移顺序，即便并发 resize 也不会成环。\n- **但注意**：8 依然非线程安全——并发 put 会丢数据、size 不准、树化可能出问题；根治方案是换 ConcurrentHashMap（协助扩容 + ForwardingNode）。\n\n**口述模板**：HashMap 在 size 超阈值时翻倍扩容，1.8 用 `hash & oldCap` 判断节点去低位还是高位，尾插保序；1.7 的头插法在并发 resize 时会把链表里两个节点接成环，get 时候沿环转圈 CPU 打满；8 修了成环但并发安全还得靠 ConcurrentHashMap。\n\n**加分点**：画出 a→b 两个节点在并发头插下变环的具体过程，并提 CHM 的\"协助扩容\"如何进一步避免单线程扩容阻塞。"
+      },
+      {
+        "id": "java-jc-023",
+        "title": "HashSet、LinkedHashMap、TreeMap 分别是什么原理？",
+        "difficulty": "中等",
+        "tags": [
+          "Java",
+          "Java集合"
+        ],
+        "answer": "**一句话本质**：HashSet 是套壳 HashMap，LinkedHashMap 在 HashMap 上加双向链表保序，TreeMap 是纯红黑树按 key 排序——三个都是\"组合复用\"的教科书案例。\n\n## HashSet\n\n- 内部一个 `HashMap<E, Object>`，add 时 `map.put(e, PRESENT)`，PRESENT 是共享的空 Object 占位。\n- 所以 HashSet 的去重/无序/非线程安全特性全继承自 HashMap；add 返回 put 结果是否已有 key。\n- `LinkedHashSet` 同理，只是把底层换成 LinkedHashMap 保留插入序。\n\n## LinkedHashMap\n\n- 继承 HashMap，节点 `Entry extends HashMap.Node` 多了 `before/after` 指针，把所有节点串成双向链表。\n- `accessOrder=false`：按**插入序**遍历；`=true`：按**访问序**（get/put 后把节点移到链表尾）。\n- 重写 `removeEldestEntry` 返回 true 即可做 LRU——新插入时自动踢最老节点。\n\n```java\nMap<K,V> lru = new LinkedHashMap<K,V>(16, 0.75f, true) {\n    protected boolean removeEldestEntry(Map.Entry<K,V> e) {\n        return size() > 100;   // 超过 100 淘汰最久未用\n    }\n};\n```\n\n## TreeMap\n\n- 纯红黑树实现 `NavigableMap`，key 必须可比较——要么实现 Comparable，要么构造时传 Comparator，否则 `ClassCastException`。\n- get/put/remove 都是 O(log n)；`floorKey/ceilingKey/subMap` 提供范围查询。\n- 不允许 null key（要比较）；value 可 null。\n\n## 选型速记\n\n- 去重就行 → HashSet；要保插入序 → LinkedHashSet；要排序 → TreeSet。\n- 普通 Map → HashMap；LRU/有序遍历 → LinkedHashMap；key 排序/范围查找 → TreeMap。\n\n**口述模板**：HashSet 是 value 占位的 HashMap；LinkedHashMap 用 before/after 双链表保插入序或访问序，开 accessOrder + removeEldestEntry 就是 LRU；TreeMap 是红黑树保证 key 有序和 O(log n)；三者正好演示\"组合复用 + 策略参数\"的设计。\n\n**加分点**：手写一段 LRU 缓存代码展示 accessOrder 用法，顺带提 `TreeMap` 与 `PriorityQueue` 的红黑树 vs 堆区别。"
+      },
+      {
+        "id": "java-jc-024",
+        "title": "CopyOnWriteArrayList 的原理和适用场景是什么？",
+        "difficulty": "中等",
+        "tags": [
+          "Java",
+          "Java集合",
+          "并发"
+        ],
+        "answer": "**一句话本质**：写时复制——所有修改操作（add/remove/set）都加锁后拷贝一份新数组再替换引用，读操作完全无锁读旧数组，用空间和时间换读的不阻塞。\n\n## 实现细节\n\n- 内部是 `volatile Object[] array`；读不加锁，直接读当前数组快照。\n- 写操作（JDK 8）用 ReentrantLock 独占锁 → `Arrays.copyOf` 出新数组 → 改完整体替换引用；JDK 9+ 内部换成 `synchronized` 实现。\n- **迭代器是 fail-safe**：迭代时拿到的是创建那一刻的数组引用，遍历中增删不影响本次迭代，也不抛 ConcurrentModificationException（但看不到新数据）。\n\n```java\npublic boolean add(E e) {\n    synchronized (lock) {\n        Object[] es = getArray();\n        int len = es.length;\n        es = Arrays.copyOf(es, len + 1);   // 全量复制\n        es[len] = e;\n        setArray(es);\n        return true;\n    }\n}\n```\n\n## 优缺点\n\n- **优点**：读零锁开销，高并发读性能极好；迭代无 CME。\n- **缺点**：\n  - 每次写都复制整个数组，**写多内存抖动 + GC 压力**；\n  - 数据**弱一致**——读到的可能是旧快照，get 刚 add 的元素可能读不到（跨线程场景）；\n  - 迭代器不支持 remove/set（抛 UnsupportedOperationException）。\n\n## 适用场景\n\n- **读多写极少 + 数据量小**：事件监听器列表、白名单/黑名单配置、路由表。\n- 反例：高频写的大列表、需要强一致读的场景——用 Collections.synchronizedList 或 ConcurrentLinkedQueue 替代。\n\n**口述模板**：COW 写时复制加锁拷贝整数组，读无锁看快照；适合监听器这种\"读遍历远多于写\"的场景；记住三个代价——写放大、内存翻倍、弱一致；写多读少千万别用。\n\n**加分点**：对比 ConcurrentHashMap 的弱一致语义与 COW 的快照语义差异，以及为什么迭代器不支持结构性修改。"
+      },
+      {
+        "id": "java-jc-025",
+        "title": "集合中的迭代器是什么？fail-fast 在集合上具体怎么表现？",
+        "difficulty": "简单",
+        "tags": [
+          "Java",
+          "Java基础",
+          "Java集合"
+        ],
+        "answer": "**一句话本质**：迭代器是\"统一遍历接口 + 结构性修改检测器\"——增强 for 循环底层就是它，遍历中直接改集合会触发 fail-fast 抛 ConcurrentModificationException。\n\n## Iterator 与 for-each\n\n```java\nIterator<String> it = list.iterator();\nwhile (it.hasNext()) {\n    String s = it.next();\n    if (s.equals(\"x\")) it.remove();   // 唯一安全的遍历中删除\n}\n// 等价于\nfor (String s : list) { ... }        // 编译器转成上面迭代器代码\n```\n\n- `Iterator` 接口：`hasNext/next/remove`；`ListIterator` 支持双向和 add/set。\n- JDK 8 的 `forEachRemaining` + `removeIf` 更简洁。\n\n## fail-fast 的具体表现\n\n- 迭代器创建时记录 `expectedModCount`，`next()` 前比对 `modCount`。\n- **单线程直接改集合也炸**：`for(x : list) list.remove(x)` 第一次 next 就 CME。\n- 正确删除：`it.remove()`（会同步 expectedModCount）、`removeIf`、收集后 `removeAll`。\n- 对 Map：遍历 `entrySet/keySet/values` 任一视图，直接 `map.put/remove` 都会触发（视图共享同一个 modCount）。\n- **不保证**：fail-fast 无同步语义，并发下可能漏检，javadoc 明说不能依赖它做正确性。\n\n## 哪些集合不炸\n\n- `ConcurrentHashMap`/`CopyOnWriteArrayList`/`ConcurrentLinkedQueue`：**弱一致迭代器**，遍历快照视图，不抛异常但也可能读旧数据。\n- `Hashtable/Vector` 的迭代器仍是 fail-fast。\n\n**口述模板**：for-each 就是 Iterator 的语法糖，迭代器靠 expectedModCount 比对检测结构变化，发现就抛 CME——这是 best-effort 的 bug 探测；安全删除用 Iterator.remove 或 removeIf；并发集合的弱一致迭代器不抛异常。\n\n**加分点**：分清 fail-fast vs fail-safe/weakly-consistent，并能举\"遍历 entrySet 时 put 也炸\"这类细节。"
+      },
+      {
+        "id": "java-jc-026",
+        "title": "HashMap 的容量为什么必须是 2 的幂？负载因子为什么默认 0.75？",
+        "difficulty": "困难",
+        "tags": [
+          "Java",
+          "Java集合"
+        ],
+        "answer": "**一句话本质**：容量取 2 的幂是为了用 `hash & (n-1)` 替代取模并让扩容迁移可一位判断；负载因子 0.75 是时间与空间权衡的统计甜点。\n\n## 为什么是 2 的幂\n\n- **位运算取模**：`n` 是 2 的幂时 `hash % n == hash & (n-1)`，`&` 比 `%` 快（除法指令周期长），且天然只保留低位。\n- **分布均匀**：`n-1` 二进制全 1（如 15 = 1111），hash 每位都能参与定位；若 n 是 10，`n-1` = 1001 部分位恒 0，hash 某些位被屏蔽 → 冲突率飙升。\n- **扩容便利**：2 倍扩容后节点去留只需看 `hash & oldCap` 一位（见 resize 高低链拆分），无需重算 index。\n- 任意初始容量都会被 `tableSizeFor` 向上取整到最近的 2 的幂：`new HashMap<>(10)` 实际容量 16。\n\n```java\n// tableSizeFor：把 n 的最高位以下的位全置 1，再 +1\nn |= n >>> 1; n |= n >>> 2; n |= n >>> 4; n |= n >>> 8; n |= n >>> 16;\nreturn (n < 0) ? 1 : n + 1;\n```\n\n## 为什么是 0.75\n\n- **空间 vs 时间**：负载因子越小冲突越少（查找快）但数组浪费多；越大空间省但链表长、冲突多。\n- 0.75 是统计和工程经验折中：泊松分布下 0.75 时平均桶长 ~0.5，单桶 8 个元素概率 ~6e-8。\n- 调整建议：内存敏感可降到 0.5，但几乎没人动它——**改负载因子影响所有阈值，收益不确定**。\n- 阈值 `threshold = capacity * 0.75`：16→12、32→24，整数乘法无精度问题。\n\n## 连带考点\n\n- 链转树阈值 8、树退化阈值 6 都是同一套泊松分布权衡。\n- JDK 9+ `Map.of`/`List.of` 返回的不可变集合也是 2 的幂容量思路的延续。\n\n**口述模板**：2 的幂让取模变位运算、保证低位散列均匀、扩容只需判断一位；0.75 是冲突率和内存占用的统计平衡点；一句话——这两个数字都是\"位运算效率 + 概率分布\"的工程权衡结果。\n\n**加分点**：手写 `tableSizeFor` 的位运算过程、解释为什么负载因子不建议改、提 hash 扰动配合取模的完整链路。"
+      }
+    ]
+  }
+]

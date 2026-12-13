@@ -1,0 +1,326 @@
+[
+  {
+    "bank": "ai",
+    "category": "AI框架",
+    "questions": [
+      {
+        "id": "ai-eng-001",
+        "title": "Spring AI 的核心组件有哪些？一次对话调用背后发生了什么？",
+        "difficulty": "简单",
+        "tags": [
+          "Spring AI",
+          "ChatClient",
+          "核心组件"
+        ],
+        "answer": "一句话本质：Spring AI 把\"调用大模型\"抽象成了一套与厂商无关的编程模型，核心就是 ChatClient 统一入口、Advisor 横切增强、EmbeddingModel + VectorStore 检索三件套。\n\n## 核心组件\n\n- **ChatModel**：最底层的模型调用抽象，对应 ChatGPT、通义、Claude 等对话模型，输入 Prompt 输出 ChatResponse。\n- **ChatClient**：在 ChatModel 之上的流畅门面（fluent API），类似 WebClient 之于 HTTP，封装了 user/system 消息、options、工具、Advisor、结构化输出，日常开发 90% 用它。\n- **Advisor**：调用链上的拦截/增强器，类似 Spring AOP。记忆、RAG、安全审查、日志都做成 Advisor，插拔式生效。\n- **EmbeddingModel**：把文本转向量，对接 OpenAI text-embedding、通义 text-embedding 等。\n- **VectorStore**：向量库抽象（PgVector、Redis、Milvus、ES 等），提供 add/similaritySearch。\n- **周边**：ChatMemoryRepository（会话记忆持久化）、ToolCallback（工具）、结构化输出转换器、ChatClient 的流式 Flux 返回。\n\n## 一次调用背后\n\n1. `chatClient.prompt().user(...)` 组装 Prompt；\n2. Advisor 链按 Order 依次执行 aroundCall：记忆 Advisor 注入历史、RAG Advisor 注入召回片段；\n3. 走到 ChatModel，转成厂商 HTTP 请求发出；\n4. 响应原路返回，Advisor 可做后置处理（写记忆、打日志）；\n5. `.content()` 取字符串 / `.entity()` 做结构化映射 / `.stream()` 拿 Flux。\n\n## 口述模板\n\n\"Spring AI 对标的不是 LangChain 的全家桶，而是 Spring 一贯的'抽象 + Starter'思路：模型层只留 ChatModel/EmbeddingModel 接口，业务层用 ChatClient 统一入口，横切能力交给 Advisor。我项目里主要用到 ChatClient + QuestionAnswerAdvisor + PgVector，记忆用 ChatMemoryAdvisor 持久化到 Redis。\"\n"
+      },
+      {
+        "id": "ai-eng-002",
+        "title": "Spring AI 的 ChatClient 怎么用？同步、流式、结构化输出分别怎么写？",
+        "difficulty": "中等",
+        "tags": [
+          "Spring AI",
+          "ChatClient",
+          "SSE",
+          "流式输出"
+        ],
+        "answer": "一句话本质：ChatClient 是不可变的流畅式门面，三种返回形态对应 `call()`、`stream()` 和 `entity()`，Web 场景几乎都配 SSE 做流式。\n\n## 三种典型用法\n\n```java\n// 1. 同步调用\nString answer = chatClient.prompt()\n    .system(\"你是一个Java后端面试官\")\n    .user(\"解释一下RAG\")\n    .options(ChatOptions.builder().model(\"qwen-plus\").temperature(0.3).build())\n    .call()\n    .content();\n\n// 2. 流式调用：返回 Flux，配合 SSE 逐字输出\nFlux<String> stream = chatClient.prompt()\n    .user(\"写一篇短评\")\n    .stream()\n    .content();\n\n// Controller 里转成 SSE\n@GetMapping(value = \"/chat\", produces = MediaType.TEXT_EVENT_STREAM_VALUE)\npublic Flux<ServerSentEvent<String>> chat(@RequestParam String q) {\n    return chatClient.prompt().user(q).stream().content()\n        .map(chunk -> ServerSentEvent.builder(chunk).build());\n}\n\n// 3. 结构化输出：模型返回 JSON 直接映射成 Java 对象\nrecord EvalReport(int score, List<String> suggestions) {}\nEvalReport report = chatClient.prompt()\n    .user(u -> u.text(\"点评这份答案：{answer}\").param(\"answer\", text))\n    .call()\n    .entity(EvalReport.class);\n```\n\n## 关键细节\n\n- `prompt()` 每次新建 PromptSpec，**ChatClient 本身线程安全**，可用 `defaultSystem/defaultUser` 预置公共配置后注入全局共享。\n- 流式返回的是增量 chunk，不是全量；要在 doOnComplete 里做一次完整性兜底。\n- `.entity()` 底层是结构化输出转换器：在 prompt 里追加 schema 说明 + 解析重试，比手写 JSON 解析稳。\n- 注意区分：流式时 `entity()` 也可用 `stream().chatResponse()` 聚合，但通用做法是流式出文本、结束后另发一次结构化请求。\n\n## 面试加分点\n\n\"线上一定用流式，原因不只是体验：首 token 时间（TTFT）从几秒降到几百毫秒，用户感知差异巨大。但流式会带来'中途断流如何补偿'的问题，我的做法是后端聚合全量后再落库、做输出校验，SSE 只负责推送增量。\"\n"
+      },
+      {
+        "id": "ai-eng-003",
+        "title": "Spring AI 的 Advisor 机制是什么？记忆 Advisor 和 RAG Advisor 怎么工作？",
+        "difficulty": "中等",
+        "tags": [
+          "Spring AI",
+          "Advisor",
+          "RAG",
+          "对话记忆"
+        ],
+        "answer": "一句话本质：Advisor 就是 LLM 调用链上的\"AOP 拦截器\"，把记忆、RAG、安全这些横切能力从业务代码中剥离，按 Order 串成一条调用链。\n\n## 机制\n\n- Advisor 接口分 `CallAdvisor`（同步）和 `StreamAdvisor`（流式），核心是 `aroundCall(AdvisedRequest, CallAroundAdvisorChain)`：可在调用前改写 request（注入上下文），调用后改写 response（写记忆）。\n- 多个 Advisor 组成 `CallAroundAdvisorChain`，按 Ordered 顺序执行，和 Servlet Filter、Spring 拦截器的心智模型一致。\n- Spring AI 内置常用 Advisor：\n  - **MessageChatMemoryAdvisor / PromptChatMemoryAdvisor**：前者把历史消息作为 message 追加，后者把历史拼成 system 文本；都依赖 ChatMemory + ChatMemoryRepository（内存/Redis/JDBC/Cassandra）。\n  - **QuestionAnswerAdvisor**：RAG Advisor，拿 user 问题去 VectorStore similaritySearch，把命中片段按模板拼进 user message 尾部。\n  - **SafeGuardAdvisor**：敏感词前置拦截；**SimpleLoggerAdvisor**：打印请求/响应。\n- 自定义 Advisor 场景很实际：比如\"鉴权后注入用户画像\"\"统计每次调用 token\"\"灰度改写模型名\"，都写在 before/after 钩子里。\n\n## RAG Advisor 的细节\n\n- 支持自定义 `searchRequest`：topK、相似度阈值、FilterExpression 元数据过滤（比如按 tenantId 隔离知识库）。\n- 召回为空时可配\"不放行\"策略，配合 system prompt 实现\"资料没有就说不知道\"。\n- 1.x 中更推荐用 **RetrievalAugmentationAdvisor**，把 query 改写、多路检索、rerank 都收进 RAG 链路，而不是只做一个 similaritySearch。\n\n## 面试加分点\n\n\"我把业务里所有和对话无关的逻辑都收进了 Advisor：租户隔离的 FilterExpression、token 统计、prompt 审计日志都是自定义 Advisor。好处是 controller 层只剩一行 chatClient 调用，RAG 换向量库、记忆换存储都不动业务代码——这就是 Advisor 心智模型的价值。\"\n"
+      },
+      {
+        "id": "ai-eng-004",
+        "title": "Spring AI 中怎么声明工具（Tool Calling/Function Calling）？有哪些注意点？",
+        "difficulty": "中等",
+        "tags": [
+          "Spring AI",
+          "Tool Calling",
+          "Function Calling",
+          "Agent"
+        ],
+        "answer": "一句话本质：工具声明 = 给模型一份\"函数签名 + 自然语言描述\"，模型决定何时调用、生成参数 JSON，框架负责真正执行并把结果回喂给模型继续推理。\n\n## 声明方式\n\n```java\n// 方式一：注解式（推荐）\n@Component\nclass OrderTools {\n\n    @Tool(description = \"根据订单号查询订单当前状态和预计送达时间\")\n    public OrderStatus queryOrder(\n            @ToolParam(description = \"订单号，18位数字\", required = true) String orderId) {\n        return orderService.query(orderId);\n    }\n}\n\n// 使用：单次指定，或 defaultTools 全局生效\nString r = chatClient.prompt()\n    .user(\"我的订单 20240301000000001 到哪了\")\n    .tools(orderTools)          // 也可用 .toolCallbacks(cb) 编程式注册\n    .call().content();\n```\n\n## 执行链路（为什么叫 \"Calling\" 而不是 \"Called\"）\n\n模型第一轮返回的不是答案，而是 `tool_calls` 指令；Spring AI 帮你执行 Java 方法 → 把结果作为 tool message 再发回模型 → 模型综合后生成最终回答。这一步框架内部完成，但也支持 `.toolContext()` 传业务上下文（当前用户、租户），以及人工确认后再执行的拦截点。\n\n## 注意点\n\n- **description 写好比代码重要**：模型靠它选工具、填参数；描述里写清\"什么时候用、参数格式、单位\"。\n- **参数尽量扁平简单**，复杂对象嵌套容易生成错；返回建议 JSON 字符串或简单 POJO。\n- **工具方法要做权限和参数校验**，模型可能编造 orderId，绝不能直接透传到 DB。\n- **循环保护**：工具调用错误要返回可理解的错误文本让模型自我纠正，同时限制最大 tool-call 轮数防死循环。\n- 异步/长耗时工具放后台执行，工具里只返回任务ID，避免模型调用超时。\n\n## 口述模板\n\n\"工具声明三要素：注解描述、参数 schema、框架编排。我在项目里把 12 个内部 API 封装成 Tool，重点优化 description 和参数约束后，工具选择准确率从 80% 提到 95%+，并且所有工具都过了权限切面，防止模型越权调用。\"\n"
+      },
+      {
+        "id": "ai-eng-005",
+        "title": "Spring AI 的 RAG ETL 管道是怎么设计的？文档入库怎么做增量和隔离？",
+        "difficulty": "中等",
+        "tags": [
+          "Spring AI",
+          "RAG",
+          "ETL",
+          "VectorStore"
+        ],
+        "answer": "一句话本质：Spring AI 把知识库入库抽象成标准 ETL——Reader 读、Transformer/Splitter 切、Writer 写向量库，一条管道把文档变成可检索的向量片段。\n\n## 三段式管道\n\n```java\n// E：DocumentReader 解析原始文档\nList<Document> docs = new TikaDocumentReader(resource).get();\n// PDF 用 PagePdfDocumentReader，Word/Excel/PPT 走 Tika，JSON 用 JsonReader\n\n// T：切分\nList<Document> chunks = new TokenTextSplitter(800, 350, 5, 10000, true)\n    .apply(docs); // 按 token 切，带重叠 overlap，减少上下文断裂\n\n// L：写入向量库（EmbeddingModel 在 store 内部调用）\nvectorStore.add(chunks);\n```\n\n- `Document` = content + metadata（source、pageNo、tenantId 等业务字段随文档一路带到向量库）。\n- TokenTextSplitter 按 token 数切而不是按字符，避免切爆 embedding 的上下文窗口。\n\n## 工程实践要点\n\n- **增量更新**：metadata 里存 docId + version/hash；更新时先 `vectorStore.delete(filter)` 按 docId 删旧片段再写入，避免新旧并存造成重复召回。\n- **租户/权限隔离**：把 tenantId、权限标签写入 metadata，检索时用 FilterExpression 强制过滤，比\"建多个 index\"更灵活。\n- **切分策略影响召回质量**：固定 token 切会切断表格和条款；实践是按标题/段落语义切 + token 上限兜底，表格单独成块。\n- **入库异步化**：文件上传接口只落 OSS + 发 MQ，ETL 在消费者里跑，失败可重试，进度可查。\n- **召回侧配套**：入库时 metadata 标 source，召回后能在答案里附\"引用来源\"，这是教育/法务类场景的硬需求。\n\n## 口述模板\n\n\"我把知识库入库做成 ETL 管道：Tika 统一解析 20+ 种格式 → 语义+token 双重切分 → 打租户/文档/版本 metadata → 写 PgVector。更新策略是 docId 先删后写保证幂等；检索时用 FilterExpression 做租户隔离。这套管道后来直接复用到了第二个项目，只换了 Reader 和过滤条件。\"\n"
+      },
+      {
+        "id": "ai-eng-006",
+        "title": "LangChain4j 的核心概念有哪些？AiServices、ChatMemory、Tool 怎么用？",
+        "difficulty": "中等",
+        "tags": [
+          "LangChain4j",
+          "AiServices",
+          "ChatMemory",
+          "Tool"
+        ],
+        "answer": "一句话本质：LangChain4j 的思路是\"声明式 AI 服务\"——你定义一个 Java 接口，框架用动态代理把注解、记忆、工具、RAG 自动编排好，比手写编排代码更省。\n\n## 核心概念与用法\n\n```java\n// 1. AiServices：接口即服务\ninterface Tutor {\n    @SystemMessage(\"你是一名耐心的数学老师\")\n    String answer(@UserMessage String question, @V(\"grade\") int grade);\n\n    // 返回类型可以是 String/POJO(自动结构化)/TokenStream(流式)\n    Flux<String> stream(@UserMessage String q);\n}\n\nTutor tutor = AiServices.builder(Tutor.class)\n    .chatModel(chatModel)              // ChatModel / StreamingChatModel\n    .chatMemoryProvider(id ->          // 按会话ID隔离记忆\n        MessageWindowChatMemory.withMaxMessages(20))\n    .tools(new CourseTools())          // 注册工具\n    .contentRetriever(retriever)       // 挂 RAG 检索器\n    .build();\n```\n\n- **AiServices**：动态代理生成实现；`@SystemMessage/@UserMessage/@V` 做模板变量；返回 POJO 自动走结构化输出。\n- **ChatMemory**：MessageWindowChatMemory（最近N条）、TokenWindowChatMemory（按token预算截断）；ChatMemoryStore 可持久化到 Redis/DB，`chatMemoryProvider` 按 memoryId 多会话隔离。\n- **Tool**：`@Tool(\"查询课程价格\") BigDecimal price(@P(\"课程名\") String name)`，模型生成参数、框架执行并回喂。\n- **ContentRetriever/RetrievalAugmentor**：RAG 抽象，支持 EmbeddingStoreContentRetriever、查询改写、多路聚合 + rerank。\n- **模型抽象**：ChatModel / StreamingChatModel / EmbeddingModel / ScoringModel(rerank) / ModerationModel。\n\n## 与 Spring AI 的心智差异\n\n- LangChain4j 更\"全家桶\"：记忆、工具、RAG、链式编排全在一个 API 面上；Spring AI 更\"Spring 化\"：Advisor 链 + Starter 自动装配。\n- LangChain4j 有官方 `langchain4j-spring-boot-starter`，和 Spring 集成已经比较顺滑。\n\n## 口述模板\n\n\"LangChain4j 里我最喜欢 AiServices 的声明式风格：接口签名就是 API 契约，记忆按 memoryId 隔离、工具靠注解注册、RAG 挂个 Retriever 就行。项目里我把它当'AI 领域的 MyBatis Mapper'在用——定义接口，框架代理出实现。\"\n"
+      },
+      {
+        "id": "ai-eng-007",
+        "title": "Spring AI 和 LangChain4j 怎么选型？各自适合什么场景？",
+        "difficulty": "中等",
+        "tags": [
+          "Spring AI",
+          "LangChain4j",
+          "选型"
+        ],
+        "answer": "一句话本质：两者能力高度重叠，选型看三点——团队 Spring 依赖深度、需要的编排复杂度、以及生态/治理诉求，而不是功能清单。\n\n## 对比维度\n\n| 维度 | Spring AI | LangChain4j |\n|------|-----------|-------------|\n| 编程模型 | ChatClient fluent API + Advisor 链 | AiServices 声明式接口 + 组件拼装 |\n| Spring 集成 | 官方亲儿子，starter/Actuator/Micrometer 原生 | 有 spring-boot-starter，够用但非官方主线 |\n| 抽象思想 | AOP 式 Advisor 横切增强 | 组合式：Memory/Retriever/Tool 挂到 AiService |\n| RAG 能力 | ETL 管道 + RetrievalAugmentationAdvisor | RetrievalAugmentor：改写/多路/rerank 更细 |\n| Agent 生态 | Spring AI 1.x + Agent 相关模块在建 | langchain4j-agentic 等，历史包袱略多 |\n| 可观测/治理 | Micrometer 指标、OTel 开箱即用 | 需自己接 listener |\n| 社区节奏 | 背靠 Spring，企业采纳快 | 模型适配面广，更新快 |\n\n## 怎么选\n\n- **纯 Spring 技术栈、看重治理和一致性**：选 Spring AI。Advisor 天然承载鉴权/审计/记忆/RAG，和 Config、Actuator、依赖管理一条线，团队协作心智成本低。\n- **需要复杂编排（多路检索、查询改写、rerank、链式 pipeline）或想少写代码**：AiServices 声明式非常顺手，LangChain4j 在编排灵活性上更激进。\n- **模型对接面**：两者都覆盖主流厂商；接国产模型时 Spring AI + Spring AI Alibaba（DashScope 适配）路径最短，LangChain4j 也有 dashscope/ollama 模块。\n- **可以混用但不推荐在同一条链路里混**：抽象概念不同（Advisor vs Retriever），混用心智负担大。\n\n## 面试加分点\n\n\"我的选型逻辑：存量 Spring Boot 系统做 AI 化改造用 Spring AI，因为它把'治理能力'做成了框架一等公民；如果是从 0 做重编排的 AI 原生应用、或者需要 LangChain 生态的现成组件，才考虑 LangChain4j。两者底层都是 HTTP + JSON，真遇到框架缺的能力（如自定义 rerank），自己实现接口补上就行，不会被框架锁死。\"\n"
+      },
+      {
+        "id": "ai-eng-008",
+        "title": "Spring AI Alibaba 是什么？怎么用它接入通义千问等国产模型？",
+        "difficulty": "中等",
+        "tags": [
+          "Spring AI Alibaba",
+          "通义千问",
+          "DashScope",
+          "国产模型"
+        ],
+        "answer": "一句话本质：Spring AI Alibaba 是阿里基于 Spring AI 抽象做的国产模型/中间件适配层，让你用同一套 ChatClient API 调通义系模型，并和 Nacos、Sentinel 等阿里系组件打通。\n\n## 它解决什么\n\n- Spring AI 官方抽象定了，但**模型实现归各厂商维护**：OpenAI/Anthropic 在官方仓库，国产模型大多靠厂商或社区适配。Spring AI Alibaba 提供 DashScope（通义千问/百炼平台）的 ChatModel、EmbeddingModel、图像/语音多模态实现。\n- 顺带给企业级周边：基于 Nacos 的 prompt 模板动态下发、可观测接入、以及与 Agent 编排框架（graph 风格）的组合。\n\n## 接入姿势\n\n```xml\n<dependency>\n    <groupId>com.alibaba.cloud.ai</groupId>\n    <artifactId>spring-ai-alibaba-starter-dashscope</artifactId>\n</dependency>\n```\n\n```yaml\nspring:\n  ai:\n    dashscope:\n      api-key: ${DASHSCOPE_API_KEY}\n      chat:\n        options:\n          model: qwen-plus\n          temperature: 0.3\n```\n\n```java\n// API 面完全不变，注入 ChatModel/ChatClient 即用\nFlux<String> s = chatClient.prompt().user(\"你好\").stream().content();\n```\n\n## 注意点\n\n- **版本对齐**：Spring AI Alibaba 的版本跟随 Spring AI 主版本走，引依赖时注意 spring-ai-alibaba 与 spring-ai 内核版本对应关系，错配会出 NoSuchMethodError。\n- **api-key 管理**：走配置中心 + 环境变量，别硬编码；多租户场景按租户路由不同 key。\n- **私有化/开源模型**：百炼上可部署开源模型，或直接用 Ollama/vLLM 暴露 OpenAI 兼容接口，配合 spring-ai-openai starter 的 base-url 也能接。\n- **合规优势**：国产模型 + 国内链路，数据不出境，是很多政企项目选它的核心理由。\n\n## 口述模板\n\n\"项目里我们模型层走 Spring AI 抽象，主力模型是通义 qwen-plus，通过 Spring AI Alibaba 的 dashscope starter 接入；同时保留了 OpenAI 兼容配置做备用通道。因为上层全是 ChatClient，换模型只改配置和一个路由规则，这也是坚持面向抽象编程的直接收益。\"\n"
+      }
+    ]
+  },
+  {
+    "bank": "ai",
+    "category": "AI工程化",
+    "questions": [
+      {
+        "id": "ai-eng-009",
+        "title": "设计一个 Java 服务对接大模型的完整链路，从请求进入到返回要过哪些环节？",
+        "difficulty": "困难",
+        "tags": [
+          "架构设计",
+          "LLM链路",
+          "SSE",
+          "系统设计"
+        ],
+        "answer": "一句话本质：对接大模型不是\"调一个 HTTP 接口\"，而是一条和传统微服务同等级别的处理链路——治理、检索、组装、调用、校验、推送、落库，每一环都可能成为瓶颈或事故源。\n\n## 完整链路（9 步）\n\n1. **鉴权与会话**：JWT/Session 校验，解析出 userId/tenantId，查会话归属；无状态接口要带 conversationId。\n2. **入参校验 + 敏感信息脱敏**：长度/格式校验；PII 实体识别后占位符替换，出模时回填。\n3. **限流与配额**：按租户/用户做 QPS + Token 预算双层控制，超限直接拒绝或排队。\n4. **意图识别/问题改写**：多轮对话先把\"它怎么样\"改写成自足问题；可用小模型做意图分类走不同分支。\n5. **检索增强（可选分支）**：embedding → 向量库 topK → rerank → 取 topN 片段。\n6. **Prompt 组装**：system 模板 + 检索片段 + 历史记忆 + 用户问题，模板版本化管理。\n7. **模型调用**：走 ChatClient/自研网关；超时、重试、熔断、多模型降级都在这一层。\n8. **工具执行**：模型返回 tool_calls 时执行内部 API，结果回喂，限制最大轮数。\n9. **输出校验 → SSE 流式推送 → 异步落库**：敏感词/结构校验；流式逐 chunk 推给前端；全量聚合后落库（消息、token 用量、trace）。\n\n## 工程要点\n\n- **流式优先**：SSE/WebSocket 推 chunk，TTFT 控制在 1s 内，全量在 doOnComplete 落库。\n- **状态外置**：会话状态放 Redis，服务无状态可水平扩展。\n- **每步可观测**：traceId 贯穿，记录召回片段、最终 prompt、token、耗时。\n- **降级预案**：检索超时降级为无检索直答；主模型熔断切备用模型。\n\n## 口述模板\n\n\"我把它设计成一条责任链：网关切片做鉴权限流 → 预处理做改写脱敏 → 编排层做 RAG+Prompt → 模型网关做稳定性治理 → 输出层做校验推送 → 异步落库做审计和复盘。每层职责单一、可单独压测，这套结构后来支撑了日 50 万次调用。\"\n"
+      },
+      {
+        "id": "ai-eng-010",
+        "title": "LLM 调用怎么做超时、重试、熔断和多模型降级？",
+        "difficulty": "困难",
+        "tags": [
+          "稳定性",
+          "Resilience4j",
+          "熔断降级",
+          "重试"
+        ],
+        "answer": "一句话本质：LLM 调用是\"高延迟 + 高失败率 + 按量计费\"的外部依赖，稳定性三板斧——分层超时、有节制的重试、熔断 + 降级链，缺一不可。\n\n## 分层超时\n\n- 连接超时（2-3s）、读超时（按业务定，非流式 60s，流式看\"首 chunk 超时 + 总时长上限\"两级）。\n- **总预算超时**最重要：一次用户请求内部可能多次模型调用（改写 + 主调用 + 校验），总预算比如 30s，防止重试叠加把请求拖死。\n- 用 `Flux.timeout()` 或 Resilience4j TimeLimiter 包一层。\n\n## 重试策略\n\n- **只重试可重试的错误**：网络超时、5xx、429 限流；4xx（参数错误、鉴权失败）重试无意义还烧钱。\n- 指数退避 + 抖动：1s → 2s → 4s，最多 3 次；注意 token 是按次计费的，每次重试都是真金白银。\n- 幂等性：生成类接口天然幂等性弱，重试可能产生重复内容/重复工具副作用——带副作用的工具调用要自己做幂等键。\n\n## 熔断\n\n- Resilience4j CircuitBreaker：按模型维度统计失败率/慢调用率，滑动窗口内超阈值断开，半开探测恢复。\n- 熔断粒度建议按\"模型 + 场景\"而不是全局，避免 A 场景打挂影响 B 场景。\n\n## 降级链（面试最爱问）\n\n```\n主模型(qwen-max) → 备用厂商(deepseek) → 同族小模型(qwen-plus)\n    → 语义缓存命中 → 静态兜底文案/转人工\n```\n\n- 降级由\"熔断状态 + 异常类型 + 延迟水位\"触发，路由层做决策，业务无感。\n- 降级到小模型时可同步降级 prompt（去掉 few-shot 示例省 token）。\n- 流式场景降级更麻烦：已发出的 chunk 无法收回，策略是首 chunk 前允许切换，发出去之后只能截断 + 提示。\n\n## 面试加分点\n\n\"我们的降级策略是双维度的：故障降级走备用模型，成本降级在低峰期把小流量切到小模型做对比测试。熔断按 model+scene 做指标维度，一次上游限流只熔断受影响模型，P99 从 12s 收敛到 3s，月度 token 成本还降了 18%。\"\n"
+      },
+      {
+        "id": "ai-eng-011",
+        "title": "多模型路由怎么设计？按场景、成本、灰度分别怎么路由？",
+        "difficulty": "中等",
+        "tags": [
+          "多模型",
+          "模型路由",
+          "灰度",
+          "成本控制"
+        ],
+        "answer": "一句话本质：多模型路由就是在 ChatModel 之上加一层\"调度器\"，用规则把请求分给性价比最合适的模型——本质是负载均衡思想在 LLM 上的变体，但代价函数多了\"效果\"维度。\n\n## 路由维度\n\n- **按场景/难度**：意图分类（小模型或规则）先分流——FAQ、闲聊走小模型；复杂推理、长文生成走旗舰模型。80% 的请求往往只值小模型的钱。\n- **按成本**：给每个模型标\"每千 token 单价 + 效果分\"，路由时算期望性价比；预算紧张的租户自动降档。\n- **按灰度**：新模型上线先切 5% 流量，按维度（用户尾号/白名单）分流，对比指标达标再扩量；配置放 Nacos/Apollo 动态下发。\n- **按健康度**：与熔断联动，某模型熔断期流量自动漂移到可用模型。\n\n## 实现骨架\n\n```java\npublic class RoutingChatModel implements ChatModel {\n    // modelName 规则示例: \"scene:tutor\" -> qwen-max, \"scene:faq\" -> qwen-turbo\n    public ChatResponse call(Prompt prompt) {\n        RouteCtx ctx = RouteContext.current(); // userId/scene/tier\n        String modelName = ruleEngine.decide(ctx); // 规则引擎:场景/灰度/熔断\n        return registry.get(modelName).call(prompt); // 委托给具体ChatModel\n    }\n}\n```\n\n- 规则引擎可以很简单：配置表 + 优先级匹配；复杂场景上灰度 SDK。\n- 路由决策要记日志（谁、因哪条规则、路由到哪个模型），否则成本对不上账。\n\n## 落地注意\n\n- **效果评估先行**：小模型不是一定差——先在离线评测集上跑各模型分数，再定路由规则，别拍脑袋。\n- 流式时路由决策必须在第一个 chunk 之前完成。\n- 灰度对比指标：准确率/满意度、P50/P99 延迟、千次调用成本，三者一起看。\n\n## 口述模板\n\n\"我们的路由层按'场景标签 + 租户档位 + 模型健康度'三维决策，规则全部配置化。FAQ 类占 60% 流量走 turbo 级模型，复杂题走旗舰；新模型灰度按用户尾号放量 5%，两周对比准确率差 <1% 但成本低 70%，随后全量切换。\"\n"
+      },
+      {
+        "id": "ai-eng-012",
+        "title": "Token 成本怎么优化？从哪些层面降本？",
+        "difficulty": "中等",
+        "tags": [
+          "成本优化",
+          "Token",
+          "缓存",
+          "模型分流"
+        ],
+        "answer": "一句话本质：token 成本 = 调用次数 × 每次 token 数 × 单价，优化就是分别从三个因子下手：少调、少传、用便宜的。\n\n## 事前：减少调用次数\n\n- **语义缓存**：相似问题直接命中历史答案，命中一次省一整次调用（见语义缓存题）。\n- **规则前置**：能用规则/传统搜索解决的不进 LLM（如固定 FAQ、关键词命中）。\n- **小模型分流**：意图分类、改写、审核这些\"脏活\"全给小模型，旗舰模型只做最终生成。\n\n## 事中：减少每次 token\n\n- **Prompt 瘦身**：删掉废话指令，system 从 2000 token 压到 500 常有惊喜；few-shot 示例控制在 2-3 个。\n- **历史窗口截断**：ChatMemory 只带最近 N 轮或按 token 预算截断；超长会话先做摘要再续聊（摘要本身用小模型）。\n- **检索片段控制**：topK 宁少勿多，rerank 后只保留真正相关片段；片段做压缩/抽取关键句。\n- **限制输出**：maxTokens 设上限；能用结构化输出就别让模型写散文。\n- **流式早停**：生成到足够内容可 cancel，但注意已生成 token 照样计费。\n\n## 事后：监控与运营\n\n- 按租户/场景/模型建 token 用量看板，找出成本大头；异常用量报警（循环调用、工具死循环是常见黑洞）。\n- 批处理类任务（批改、打标）错峰跑、用批价更低的通道。\n- 定期回评测集：某些场景小模型微调后效果持平，直接降档。\n\n## 口述模板\n\n\"成本治理我做了三件事：语义缓存挡掉 35% 重复问题；意图分类用小模型分流，旗舰模型调用量降一半；prompt 模板做 token 预算审计，历史对话超 4k token 自动摘要。整体千次调用成本从 0.8 元降到 0.31 元，且准确率没掉——关键是每一步都有评测集兜底，降本不能降效果。\"\n"
+      },
+      {
+        "id": "ai-eng-013",
+        "title": "语义缓存（Semantic Cache）怎么实现？和传统缓存有什么不一样？",
+        "difficulty": "困难",
+        "tags": [
+          "语义缓存",
+          "向量检索",
+          "成本优化"
+        ],
+        "answer": "一句话本质：语义缓存用向量相似度把\"意思相同但字面不同\"的查询映射到同一份答案，是 LLM 场景特有的缓存层——传统缓存命中靠 key 相等，它靠语义相近。\n\n## 实现链路\n\n```\nquery → embedding → 向量库查相似历史query\n   ├─ 相似度 ≥ 阈值(如0.95) 且 条件匹配 → 直接返回缓存答案\n   └─ 未命中 → 走模型 → 结果异步写入缓存(query向量+答案+元数据)\n```\n\n- 存储：复用现有 VectorStore（PgVector/Milvus），每条记录存 query 文本、向量、答案、租户、模型版本、过期时间。\n- **缓存键必须带上下文维度**：tenantId、用户档位、模型版本、知识库版本——否则会出现\"A 租户的答案泄给 B 租户\"这种事故。\n\n## 与传统缓存的关键差异\n\n- **阈值就是命门**：阈值低→答非所问（\"怎么退款\"命中\"怎么退货\"）；阈值高→命中率低没收益。一般用 0.93-0.97 起步，按评测集调。\n- **负向结果也缓存**：某些问题模型答不好，把\"低置信结论\"也缓存，下次直接走人工/兜底，避免反复烧钱。\n- **时效性**：知识库更新后相关缓存必须失效——用 knowledgeVersion 做缓存键的一部分，全库升级即全量失效。\n- **个性化答案不适合缓存**：含用户上下文（\"我的订单\"）的 query 不要进通用缓存。\n\n## 工程细节\n\n- 先精确缓存（query 归一化后 hash）再语义缓存，两层漏斗；归一化包括去空格、转小写、去语气词。\n- 命中要校验：答案长度/置信字段/知识库版本，不满足视为未命中。\n- 监控三个数：命中率、误命中率（抽检）、节省 token 量。\n\n## 面试加分点\n\n\"语义缓存上线后命中率 35%，但我最得意的是两个防御设计：一是缓存键带租户+知识库版本，杜绝了数据串租和过期答案；二是误命中抽检机制，每周人工抽查 50 条命中样本，误命中率压到 0.5% 以下才敢放量。\"\n"
+      },
+      {
+        "id": "ai-eng-014",
+        "title": "AI 服务怎么按用户/租户限流？Token 配额怎么设计？",
+        "difficulty": "中等",
+        "tags": [
+          "限流",
+          "配额",
+          "Sentinel",
+          "多租户"
+        ],
+        "answer": "一句话本质：AI 服务限流是双层的——QPS 保护系统不被打挂，Token 配额保护账单不被烧穿，两套计量维度缺一不可。\n\n## 第一层：QPS 限流\n\n- 维度：全局 → 租户 → 用户 → 接口，多级漏斗；用 Sentinel 或 Redis+Lua 令牌桶。\n- LLM 特殊性：请求耗时长（秒级），**并发数限流比 QPS 更关键**——用信号量限制同时在跑的模型调用数，超出排队或快速失败，防止线程池被打满拖垮整个服务。\n- 上游限流要适配：模型厂商本身有 RPM/TPM 限制，我方限流阈值要低于厂商配额留余量。\n\n## 第二层：Token 配额（预算制）\n\n```\n预扣 → 调用 → 结算 三步走\n\n1. 预扣：请求进入时按\"输入token实测 + maxTokens预估\"冻结额度\n   （Redis: quota:{tenant}:{date} 原子扣减）\n2. 调用：记录真实 usage（模型返回的 usage 字段才准）\n3. 结算：异步把\"冻结-实际\"差额返还；超发风险由预估上限兜底\n```\n\n- 配额粒度：日配额/月配额、按模型分档（旗舰模型配额单独算）。\n- 流式场景 token 数结束后才知道，预扣必须按最坏情况估，宁可多冻不少冻。\n- 超限策略分级：软限流（降级到小模型/提示降速）、硬限流（拒绝+引导升级套餐）。\n\n## 配套\n\n- 计量口径统一用模型返回的 `usage.promptTokens/completionTokens`，别自己数。\n- 配额数据既进 Redis（实时判断）也落库（对账、账单）。\n- 工具调用会放大 token 消耗（一次用户请求可能多轮模型调用），配额要按\"请求会话\"整体核算。\n\n## 口述模板\n\n\"我们做了双层漏斗：并发信号量保护模型网关不雪崩，租户级 QPS 平滑突发；token 配额走预扣-结算模型，日粒度 Redis 原子扣减、月粒度落库对账。商用后单租户超额最多放大 3%，靠预扣上限和异步结算把它控制住了。\"\n"
+      },
+      {
+        "id": "ai-eng-015",
+        "title": "发往模型的敏感数据怎么脱敏？出模的数据要不要管？",
+        "difficulty": "中等",
+        "tags": [
+          "数据安全",
+          "脱敏",
+          "PII",
+          "合规"
+        ],
+        "answer": "一句话本质：原则就一句——**模型是不可信的第三方，出去的流量在网关层强制脱敏，回来的流量也要校验有没有把明文带回来**。\n\n## 入模前脱敏（核心）\n\n```\n原文 → 敏感实体识别 → 占位符替换 + 映射表 → 送模型 → 响应回填还原\n```\n\n- **识别手段三层兜底**：正则（手机号/身份证/银行卡/邮箱）、词典（客户名单/内部代号）、NER 或小模型识别（人名/地址/病历等正则搞不定的）。\n- **占位符要语义可懂**：`[用户手机号]`、`[姓名A]`，而不是 `***`——模型还需要理解上下文才能正确作答。\n- **映射表按请求隔离**：同一次请求内 `[姓名A]` 必须稳定指向同一人，否则上下文混乱；映射存请求上下文，不落库。\n- 脱敏位置：放网关/Advisor 层强制生效，业务代码想绕都绕不过。\n\n## 出模后也要管\n\n- 校验响应里是否出现占位符原文（没回填满）、是否意外回显了明文敏感号段（说明脱敏漏了或模型编造）。\n- 回填时注意：模型可能改写占位符（`[姓名A]`变成`姓名A`），回填用模糊匹配 + 校验。\n- 审计日志里存的是**脱敏后的 prompt**，明文原文只允许进加密审计通道。\n\n## 分级策略\n\n- 高敏场景（金融/医疗）：强脱敏 + 私有化部署模型，根本不发给公网 API。\n- 中敏：占位符脱敏发国产模型；低敏：只做黑名单过滤。\n\n## 面试加分点\n\n\"有个细节面试官常追问：脱敏后模型效果会不会变差？实测用'语义化占位符'影响很小，因为模型需要的是指代关系而不是真实号码。真正的坑是回填——模型会自创占位符变体，我们做法是回填前先做一遍'占位符完整性校验'，缺了就走重试而不是给用户看半成品。\"\n"
+      },
+      {
+        "id": "ai-eng-016",
+        "title": "模型输出怎么做校验？敏感词过滤放在哪一层？",
+        "difficulty": "中等",
+        "tags": [
+          "输出校验",
+          "敏感词",
+          "DFA",
+          "内容安全"
+        ],
+        "answer": "一句话本质：模型输出是\"概率生成的文本\"，必须当成不可信输入对待——结构靠 schema 强约束，内容靠过滤+审核双保险，校验不过就走重试/降级而不是带病返回。\n\n## 结构校验\n\n- 优先用**结构化输出**：ChatClient `.entity()` / JSON mode，让模型按 schema 输出，框架解析失败可自动重试。\n- 自己校验时别直接 `JSON.parse`：先剥离 markdown 代码块包裹，再用 JSON Schema 校验字段、类型、枚举范围。\n- 业务级校验：分数必须在 0-100、引用的 docId 必须在召回集合内（防幻觉引用）。\n\n## 内容校验\n\n- **敏感词过滤放两层**：\n  - 输入侧：SafeGuardAdvisor 或直接拦截，用户输入含违规词直接拒。\n  - 输出侧：流式边推边扫（滑动窗口 DFA），命中立即截断 SSE 并返回兜底文案——不能等全量生成完才扫，否则违规内容已经到用户屏幕了。\n- DFA 算法适合十万级词表的高性能扫描；词库分政治/暴恐/广告/竞品等类别，分级处理（拦截 vs 掩码）。\n- **模型审核兜底**：对高风险场景加一道小模型审核（或调内容安全 API），规则管不了的语义违规（阴阳怪气、变相歧视）靠它。\n\n## 不通过怎么办\n\n- 结构错：带错误提示重试一次（模型自我修正能力强），仍失败降级模板答案。\n- 内容违规：记录审计日志、返回兜底话术，同用户反复触发可升级风控。\n\n## 面试加分点\n\n\"我们线上踩过的坑：敏感词只在非流式接口扫了全量，流式接口漏了逐 chunk 扫描，被一次合规测试抓出来。后来统一抽成 OutputGuard Advisor——chunk 进滑动窗口，命中即断流+落审计。结论是：流式场景的输出校验必须'边产生边消费'，批式思维会留洞。\"\n"
+      },
+      {
+        "id": "ai-eng-017",
+        "title": "AI 链路怎么做可观测性？要记录哪些东西？",
+        "difficulty": "中等",
+        "tags": [
+          "可观测性",
+          "日志",
+          "Micrometer",
+          "Tracing"
+        ],
+        "answer": "一句话本质：AI 链路可观测 = 传统微服务三件套（日志/指标/链路）+ AI 特有的四类记录（Prompt、召回、Token、效果），目的是让每次回答可回放、可归因、可评估。\n\n## 要记录什么（一次调用一条 trace）\n\n- **基础**：traceId、conversationId、userId/tenantId、场景标签、起止时间。\n- **输入**：原始问题、改写后问题、历史轮数、脱敏标记。\n- **检索**：召回的 docId 列表 + 分数 + 片段原文（这是事后排查\"为什么答错\"的第一现场）。\n- **调用**：最终 prompt 全文、模型名、参数（temperature 等）、工具调用轨迹（哪几个工具、参数、结果）。\n- **输出**：回答全文、token usage（prompt/completion 分开记）、耗时分解（检索/首token/总时长）。\n- **结果**：校验是否通过、是否命中缓存、是否降级、用户反馈（点赞/点踩/转人工）。\n\n## 怎么落地\n\n- **埋点位置**：自定义 Advisor 是最优雅的埋点层，一次插桩全链路生效；指标走 Micrometer（QPS、延迟分位、token 用量、按 model 维度打 tag）。\n- **存储**：链路数据量大且要检索，放 ES/ClickHouse 而非业务库；prompt 全文本大，可冷热分离。\n- **Tracing**：traceId 贯穿异步线程，流式调用在 doOnComplete 里补写聚合记录。\n- **合规红线**：落库的 prompt 必须是脱敏后的；日志访问要权限+审计。\n\n## 数据怎么用\n\n- 线上抽查：每日抽样低分/点踩回答人工复盘。\n- 构建评测集：把真实 badcase 沉淀成回归测试集，模型或 prompt 升级前先跑一遍。\n- 成本归因：token 按租户/场景聚合出账单看板。\n\n## 口述模板\n\n\"我把一次 AI 调用定义成一条完整 trace：从改写到召回到每次模型往返都有记录，存 ES 支持按 traceId 秒级回放。这套东西最大的价值不是排障，而是'效果闭环'——badcase 一键进评测集，prompt 每次改版都拿真实数据回归，准确率才有据可依。\"\n"
+      },
+      {
+        "id": "ai-eng-018",
+        "title": "怎么给模型做幻觉兜底？「资料里没有就说不知道」怎么落地？",
+        "difficulty": "中等",
+        "tags": [
+          "幻觉",
+          "RAG",
+          "兜底",
+          "Prompt工程"
+        ],
+        "answer": "一句话本质：幻觉治理是\"约束 + 校验 + 兜底\"三层防线——prompt 里立规矩，输出后验证据，验证不过给退路，单靠一句\"别编\"是防不住的。\n\n## 第一层：Prompt 约束（事前）\n\n```\nsystem: 你是XX知识库助手。规则：\n1. 仅根据【资料】回答，资料中无明确依据时，必须回答\"该问题超出当前资料范围\"，\n   禁止推测、补充或使用你自身知识；\n2. 回答中引用资料时标注[编号]；\n3. 禁止解释规则本身。\n【资料】\n[1] ... [2] ...\n```\n\n- 关键技巧：要求**引用编号**等于给答案加了\"证据锚点\"，没锚点的话术更容易识别为幻觉；温度调低（0.1-0.3）。\n- 召回为空时：Advisor 层直接短路返回兜底话术，不送模型——没资料的题根本不该问模型。\n\n## 第二层：输出校验（事后）\n\n- **引用校验**：答案里的 [n] 编号必须都在本次召回集合内，且对应片段确实支持该结论。\n- **事实一致性校验**：用小模型/NLI 判断\"答案是否被资料蕴含（entailment）\"，不蕴含即疑似幻觉。\n- 校验不过：重试一次（提示\"你的回答缺少资料依据\"），仍不过走兜底。\n\n## 第三层：兜底策略\n\n- 低置信/无召回/校验失败 → 固定话术：\"这个问题超出了当前资料范围，已为您记录，也可以转人工\"。\n- 兜底不是终点：这类问题要进运营队列，沉淀成新知识补库或评测集 badcase——兜底问题清单就是知识库的缺口清单。\n- 置信度透传：给前端一个置信等级，低置信回答 UI 上标\"仅供参考\"。\n\n## 面试加分点\n\n\"我们的'资料没有就说不知道'是系统能力不是 prompt 技巧：召回为空直接短路、答案强制带引用编号、小模型做蕴含校验双保险，三层都不过才放行。上线后人工抽检的事实性错误率从 6% 降到 1.2%，代价是约 8% 的合法问题被误兜底——这个 tradeoff 是可以接受且可调的。\"\n"
+      }
+    ]
+  },
+  {
+    "bank": "ai",
+    "category": "AI场景与项目",
+    "questions": [
+      {
+        "id": "ai-eng-019",
+        "title": "教育场景下，智能答疑、自动批改、学情画像分别怎么设计？",
+        "difficulty": "困难",
+        "tags": [
+          "教育场景",
+          "RAG",
+          "自动批改",
+          "学情画像"
+        ],
+        "answer": "一句话本质：教育 AI 的三个场景对应三种信任等级——答疑可以错一点，批改必须可解释，画像必须可追溯，设计上共享同一套知识底座但容错策略完全不同。\n\n## 智能答疑（RAG 为主）\n\n- 教材/讲义/题库/教研文档入向量库，按学科-年级-章节打 metadata，检索时按学生学段过滤。\n- 回答要求带\"知识点出处\"，配合防幻觉三层设计；理科题接工具：公式渲染、题库检索、错题本 API。\n- 关键指标：首答解决率、引用准确率。\n\n## 自动批改（结构化输出 + 双阈值）\n\n- **客观题**：根本不用模型，规则判分，别为了用 AI 而用 AI。\n- **主观题**：模型按 rubric（评分细则）打分 + 输出扣分点：\n\n```java\nrecord GradeResult(int score, List<String> deductions, String feedback) {}\nGradeResult r = chatClient.prompt()\n    .system(s -> s.text(rubricTemplate).param(\"rubric\", rubric))\n    .user(\"学生作答：\" + answer)\n    .call().entity(GradeResult.class);\n```\n\n- **双阈值策略**（核心设计）：模型置信度/分数离散度高的走人工复核；多次采样打分差异大的标记争议。批改结果必须\"可解释\"——给扣分理由而不是一个分数。\n- 错例库反哺：人工改判的样本沉淀进评测集和 few-shot。\n\n## 学情画像（数据闭环）\n\n- 错题/作答记录 → 映射到知识点图谱（错题标知识点，模型或教研预标）→ 聚合成薄弱点标签 → 生成推荐（同类题、讲解视频）。\n- 模型在这里做两件事：错题归因（\"错在通分步骤而非概念\"）和自然语言化学情报告生成。\n- 画像数据服务答疑：回答时带学生薄弱点上下文，答疑才真正个性化。\n\n## 面试加分点\n\n\"三个场景共用一套知识点图谱和向量底座，但容错设计分级：答疑允许'仅供参考'，批改走'双阈值+人工复核'绝不单独出分，画像只做推荐不直接改教学计划。教育场景的本质是信任工程——家长和老师能接受 AI 辅助，不能接受 AI 独断。\"\n"
+      },
+      {
+        "id": "ai-eng-020",
+        "title": "传统业务系统做 AI 化改造，方法论是什么？怎么选切入点？",
+        "difficulty": "中等",
+        "tags": [
+          "AI改造",
+          "方法论",
+          "落地策略"
+        ],
+        "answer": "一句话本质：传统系统 AI 化的正确姿势是\"先找人工重复的痛点，再用最小场景验证 ROI，量化效果后再扩大\"，一上来就想做\"智能平台\"的基本都死了。\n\n## 四步方法论\n\n**第一步：找痛点，不找技术**\n- 盘点系统里高频、重复、规则说不清但人能判断的环节：客服答疑、工单分类、合同/单据审核、报表解读、内容生成。\n- 判断标准：有没有大量人工处理时间 + 有没有可积累的语料/数据 + 错了代价是否可控。\n\n**第二步：选场景，按 ROI 排序**\n- 落地难度从低到高大致是：知识问答 ≈ 文本摘要 < 分类打标 < 内容生成 < 结构化抽取 < 多步决策(Agent)。\n- 首选切点特征：**人审存在（错了有人兜底）、频次高（效果容易量化）、边界清晰（知识范围可控）**。智能客服的 FAQ 应答、内部知识库检索是经典第一刀。\n\n**第三步：小步接入，旁路试点**\n- 不动主链路：先做\"建议模式\"（AI 给答案，人来确认），收集采纳率数据；\n- 灰度放量：内部员工先用 → 小比例用户 → 扩大；\n- 工程上坚持面向模型抽象层编程（ChatClient 层），避免被单一模型绑定。\n\n**第四步：量化效果，决定去留**\n- 北极星指标因场景而异：客服看独立解决率/转人工率，审核看准确率+人工复核率，生成看采纳率。\n- 辅助指标：单次调用成本、P99 延迟、badcase 率。\n- 达标→固化为正式链路并找下一个场景；不达标→复盘是数据问题/场景选错/还是技术路线问题。\n\n## 口述模板\n\n\"我在 XX 系统的 AI 改造里就是这套打法：先盘点出客服工单占人力 40%，选了'FAQ 自动应答'这个低风险高频场景旁路试点两周，独立解决率做到 62% 后灰度上线；随后把同一套 RAG 底座复用到'工单智能分类'。全程没动主链路，每一步都有可量化的决策依据。\"\n"
+      },
+      {
+        "id": "ai-eng-021",
+        "title": "设计一个智能客服系统，架构和关键决策是什么？",
+        "difficulty": "困难",
+        "tags": [
+          "智能客服",
+          "系统设计",
+          "RAG",
+          "Agent"
+        ],
+        "answer": "一句话本质：智能客服不是\"一个会聊天的模型\"，而是一个以转人工率为北极星指标的调度系统——能自助的自助，该工具的走工具，兜不住就体面地转人工。\n\n## 分层架构\n\n```\n接入层：App/Web/微信多渠道 → 统一会话网关\n意图层：意图识别(小模型/分类器)\n   ├─ FAQ/闲聊 → 知识库 RAG 直答\n   ├─ 业务办理 → Agent + 工具(查订单/退款/改约)\n   ├─ 投诉/高危情绪 → 直接转人工\n   └─ 识别不出 → 澄清式追问(给选项而不是开放式追问)\n执行层：RAG 管道 / Agent 工具编排 / 会话状态机\n兜底层：置信度判断 → 重试澄清 → 转人工(带上下文交接)\n数据层：会话落库 / 可观测 trace / 评测集回流\n```\n\n## 关键设计决策\n\n- **意图识别是咽喉**：意图错后面全错。做法是小模型分类 + 置信度，低置信走\"给 2-3 个选项让用户点选\"的澄清，而不是自由追问。\n- **知识库 RAG**：FAQ + 政策文档入库，答案必须带引用来源；政策类内容过期自动失效（effective_time 过滤）。\n- **Agent 工具做业务办理**：查物流、申请退款封装成 Tool，工具执行前加**用户确认节点**（\"确认为您退款 89 元吗？\"）——涉及钱和状态变更必须有人确认。\n- **会话状态机**：明确 idle/答疑中/待确认/待人工等状态，转人工时把完整上下文+已做尝试打包给客服，用户不用重复描述。\n- **防幻觉兜底**：无召回直说不知道 + 给转人工入口，绝不硬答。\n\n## 指标体系\n\n- 北极星：独立解决率；护栏指标：转人工率、错误应答率、满意度评分、平均会话轮次、单次会话成本。\n\n## 面试加分点\n\n\"最难的不是答得准，是'知道自己答不准'：我们给每个回答算综合置信分（召回分数+模型自评+校验结果），低置信主动转人工。上线后独立解决率 58%，转人工会话带完整摘要，人工处理时长反而降了 30%——客服系统的价值一半在 AI，一半在人机交接。\"\n"
+      },
+      {
+        "id": "ai-eng-022",
+        "title": "Chat2SQL / 智能问数怎么落地？准确率和安全怎么保证？",
+        "difficulty": "困难",
+        "tags": [
+          "Chat2SQL",
+          "Text2SQL",
+          "智能问数",
+          "NL2SQL"
+        ],
+        "answer": "一句话本质：Chat2SQL 的可落地形态是\"受限域 + 可校验 + 只读执行\"——通用任意问数做不准，收窄到已知业务域、把每一步都加上校验，才能上生产。\n\n## 落地链路\n\n1. **Schema 检索**：库里几百张表不能全塞进 prompt。把表名/字段/中文注释/常见问法做成元数据索引，用问题先检索出 topN 相关表和字段。\n2. **Prompt 构造**：schema（DDL 简化版）+ 业务术语映射词典（\"GMV\"→哪个字段哪张表）+ 2-3 个 few-shot 示例 + 方言约束（MySQL/PG）+ 输出格式（只出 SQL）。\n3. **生成**：低温度，结构化输出拿 SQL + 解释。\n4. **静态校验**（安全命门）：\n   - SQL 解析（JSqlParser/Druid SQLParser）成 AST；\n   - 只允许 SELECT，拒绝 DML/DDL；\n   - 表白名单 + 行列级权限（按用户数据权限裁剪允许访问的表/列，行级权限自动拼 WHERE tenant_id）；\n   - 强制 LIMIT、禁 SELECT *、估算扫描行数。\n5. **Dry-run/解释执行**：EXPLAIN 看代价，超阈值拒绝；执行挂只读账号 + 超时。\n6. **结果后处理**：数据给模型做自然语言解读 + 图表建议；SQL 和结果都留痕。\n\n## 准确率工程\n\n- **术语词典**比调大模型有用：业务黑话→字段映射表人工维护，命中率立竿见影。\n- **反思修正**：SQL 报错或结果为空时，把错误信息回喂让模型修正一次。\n- **评测集**：沉淀\"问题-标准SQL-预期结果\"三元组，每次改 prompt 跑回归；准确率按\"可执行率/结果正确率\"分开统计。\n- 列裁剪、JOIN 路径提示写在 schema 注释里，模型少走冤枉路。\n\n## 面试加分点\n\n\"生产上真正难的不是生成 SQL，是安全边界：所有 SQL 过 AST 校验，只读、表白名单、自动拼行级权限，模型只是个'SQL 草稿生成器'。准确率从初版 55% 提到 85% 主要靠两件事——业务术语词典和错题评测集回归，而不是换更大的模型。\"\n"
+      },
+      {
+        "id": "ai-eng-023",
+        "title": "简历上写了一个 RAG 项目，面试怎么讲出亮点而不是流水账？",
+        "difficulty": "中等",
+        "tags": [
+          "简历面试",
+          "RAG",
+          "项目表达"
+        ],
+        "answer": "一句话本质：RAG 项目人人会写，亮点不在\"用了向量库\"，而在你为**召回质量、幻觉治理、效果量化**这三件事上做过权衡和数字。\n\n## 讲法结构：问题→决策→权衡→数字\n\n- **一句话定位**：什么业务、什么规模（文档量/日调用量/用户数）、你的角色。\n- **召回质量怎么做的**（第一个亮点池）：\n  - 切分策略：不是固定长度切，是按标题/语义切 + token 兜底，表格单独成块；\n  - 混合检索：向量召回 + BM25 关键词召回两路，再 rerank 精排；\n  - 元数据过滤做租户/权限隔离，FilterExpression 而不是多建索引。\n- **幻觉治理怎么做的**（第二个亮点池）：\n  - 引用编号 + 蕴含校验 + \"无资料即拒答\"短路；\n  - 兜底问题回流运营队列补知识库。\n- **工程能力**（第三个亮点池）：\n  - ETL 增量更新（docId 先删后写幂等）、ETL 异步化；\n  - 可观测：每次调用记录召回片段和最终 prompt，可回放。\n- **数字收尾**：准确率/满意度提升多少、badcase 率降到多少、支撑什么体量。\n\n## 反例（别这么讲）\n\n\"我用了 LangChain + Milvus + GPT 做了知识库问答\"——全是名词没有决策，面试官会追问到沉默。\n\n## 预判追问\n\n准备好答：topK 怎么定的？chunk 多大、overlap 多少、为什么？rerank 用的什么模型？评测集怎么建的？这些问题答得出具体数字和理由，项目就立住了。\n\n## 口述模板\n\n\"我做的是 XX 业务的知识库问答，2 万篇文档、日 3 万次提问。核心难点是政策类文档召回不准：我把切分改成按条款语义切分+token 兜底，检索改成向量+BM25 混合召回再过 bge-reranker，配合引用编号和蕴含校验防幻觉。上线后人工抽检准确率 91%，转人工率降 40%。其中最有争议的决定是 topK 从 10 砍到 4——用评测集数据证明了'多召回反而是噪音'。\"\n"
+      },
+      {
+        "id": "ai-eng-024",
+        "title": "简历上写了一个 Agent 项目，面试怎么讲？",
+        "difficulty": "中等",
+        "tags": [
+          "简历面试",
+          "Agent",
+          "项目表达"
+        ],
+        "answer": "一句话本质：Agent 项目的讲法核心是讲清\"模型怎么决策、工具怎么编排、失控怎么兜底\"——只讲\"我让 AI 自动干活\"会被追问穿，讲清控制回路才是真亮点。\n\n## 讲法结构\n\n- **场景定位**：自动完成什么任务？输入什么输出什么？为什么必须用 Agent 而不是单次调用/RAG（因为任务多步、需与系统交互、路径不固定）。\n- **架构回路**：讲清你的 Agent 循环——模型推理 → 产出 tool_calls → 框架执行 → 结果回喂 → 直到终态；说明用的范式（ReAct/Plan-Execute/状态机）。\n- **工具设计**：多少个工具、怎么划分粒度、description 怎么打磨（这直接决定工具选择准确率）、工具权限怎么控。\n- **可控性设计**（最能体现工程深度）：\n  - 最大步数/最大成本上限防死循环；\n  - 高风险操作（写库、发消息、退款）加人工确认节点；\n  - 每步 trace 可回放，失败可断点恢复；\n  - 任务状态机：待规划/执行中/待确认/完成/失败。\n- **数字**：任务成功率、平均步数、单次任务成本、人工介入率。\n\n## 预判追问与准备\n\n- \"和 Coze/Dify 拖拽的 Agent 有什么区别？\" → 答：可控性和可观测性，自研的每步可拦截、可审计、可灰度。\n- \"模型乱调工具怎么办？\" → 工具参数校验 + 权限切面 + 错误信息回喂自我纠正 + 最大轮数熔断。\n- \"为什么不用 workflow 写死？\" → 说清哪些路径是固定流程该用 workflow，哪些才需要模型自主决策——能讲清这条边界说明你真想明白了。\n\n## 口述模板\n\n\"我做的是'运营报告自动生成 Agent'：用户一句话，它自主调用取数、分析、图表、成文 4 类 12 个工具完成报告。核心设计是把 Agent 做成带状态机的可控循环——每步 tool_call 记录 trace、最大 15 步熔断、写操作前弹人工确认。上线任务成功率 78%，失败会话全部可回放定位，平均单任务成本控制在 0.4 元。最深的心得是：Agent 项目的难度 70% 在'限制它'，30% 在'教会它'。\"\n"
+      },
+      {
+        "id": "ai-eng-025",
+        "title": "AI 对接类项目真正的难点是什么？效果、延迟、成本、安全怎么权衡？",
+        "difficulty": "中等",
+        "tags": [
+          "项目难点",
+          "效果评估",
+          "延迟",
+          "成本",
+          "安全"
+        ],
+        "answer": "一句话本质：AI 项目的难点不在\"接通\"，而在四个相互打架的约束——效果没有标准答案、延迟按秒计、成本按 token 烧、安全不能有万一，工程价值全在做权衡。\n\n## 难点一：效果评估（最被低估）\n\n- 生成任务没有标准答案，\"看起来不错\"不是指标。\n- 解法：建评测集（真实 badcase 沉淀）+ 自动评分（大模型当裁判，给 rubric）+ 人工抽检校准；每次改 prompt/换模型先跑回归。\n- 线上指标：采纳率、点赞点踩、转人工率这些行为信号比主观评分可靠。\n\n## 难点二：延迟\n\n- 模型生成一个字一个 token，端到端几秒起步。\n- 解法：全链路流式（TTFT < 1s 用户感知就好）、检索与改写并行、小模型分流、预生成（高频问题提前算好答案）。\n- 流式引入的新问题：中途断流补偿、边推边做敏感词过滤。\n\n## 难点三：成本\n\n- token 计费模式下，重试、工具循环、历史对话全是钱。\n- 解法：语义缓存、prompt 瘦身、路由降档、配额预扣——详见成本题；关键是先建成本看板，否则优化无的放矢。\n\n## 难点四：安全与合规\n\n- 数据出域（脱敏）、提示注入（用户输入污染 system 指令，靠指令分层+输入隔离+工具权限兜底）、输出合规（敏感词+审核）。\n\n## 难点五：模型迭代带来的回归\n\n- 模型升级 silently 改变行为；对策是 prompt 模板版本化 + 模型灰度 + 评测集回归，当成一次\"依赖升级\"严肃对待。\n\n## 口述模板\n\n\"这个项目里我最深体会是'效果是运营出来的'：接 API 一周就通了，但为了把回答准确率从 75% 拉到 90%+，我们建了 500 条评测集、做了三轮 prompt 迭代和一轮 rerank 调优。延迟靠全链路流式压住感知，成本靠缓存和分流降了 60%，安全上脱敏+注入防护+输出审核三层。AI 项目验收不是'能不能答'，是四条曲线同时达标。\"\n"
+      },
+      {
+        "id": "ai-eng-026",
+        "title": "怎么把「我们只是接了个大模型 API」讲成有技术含量的项目？",
+        "difficulty": "简单",
+        "tags": [
+          "面试表达",
+          "STAR",
+          "量化指标"
+        ],
+        "answer": "一句话本质：\"接 API\"只是最后一行代码，把前后的系统工程讲出来——链路设计、稳定性治理、成本治理、效果闭环——它就是名副其实的技术项目。\n\n## 换个说法：你做的不是调用，是一套 LLM 接入层\n\n| 平淡讲法 | 有含金量的讲法 |\n|---------|--------------|\n| 调了通义/DeepSeek 的接口 | 设计了模型网关层：统一抽象 + 多模型路由 + 熔断降级 |\n| 做了流式返回 | 做了全链路 SSE 流式，TTFT 从 4s 压到 800ms，处理断流补偿 |\n| 拼接了 prompt | 建立 prompt 模板版本化管理 + 评测集回归机制 |\n| 加了历史记录 | 设计了会话记忆体系：窗口截断 + 超长摘要压缩 |\n| 怕出问题做了兜底 | 建立幻觉三层防线：引用约束、蕴含校验、置信度兜底 |\n| 控制了费用 | 语义缓存命中 35% + 小模型分流，千次成本降 60% |\n\n## STAR + 量化话术模板\n\n- **S/T**：业务背景一句话 + 你的职责边界（\"负责 LLM 接入层从 0 到 1\"）。\n- **A**：挑 2-3 个有决策深度的点讲——为什么选这个模型、降级链怎么设计、评测集怎么建；每个点都要有\"为什么这么做\"。\n- **R**：四类量化指标任选——性能（P99、TTFT）、质量（准确率、解决率）、成本（千次调用价、token 下降）、效率（节省人力工时、响应时长缩短）。\n\n## 准备追问防火墙\n\n- 提前想清楚：模型怎么选的？评测集多少条怎么来的？出过什么线上问题怎么修的？——答得出细节=真做过。\n- 诚实边界：包装的是\"表达\"，不是\"编造\"，没做过的环节别硬吹，会穿帮。\n\n## 口述模板\n\n\"这不是一个'调 API'的活，我实际交付的是一套 LLM 接入层：对上面向 ChatClient 抽象统一入口，对下做多模型路由和熔断降级；中间治理层做了语义缓存、token 配额、脱敏和输出校验；配套建了评测集和全链路 trace。量化结果：日承载 30 万次调用，P99 3.2s，千次成本 0.3 元，回答准确率 91%。每个数字背后都是一个能展开讲的设计决策。\"\n"
+      }
+    ]
+  }
+]
