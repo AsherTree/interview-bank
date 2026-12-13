@@ -1,0 +1,202 @@
+[
+  {
+    "bank": "java",
+    "category": "Spring",
+    "questions": [
+      {
+        "id": "java-spring-001",
+        "title": "谈谈你对 Spring IOC 和 AOP 的理解？AOP 的两种动态代理实现有什么区别？",
+        "difficulty": "中等",
+        "tags": [
+          "Spring",
+          "IOC",
+          "AOP"
+        ],
+        "answer": "一句话本质：IOC 是把对象的创建和依赖组装权从代码反转给容器，AOP 是把日志、事务这类横切逻辑从业务代码中剥离、统一织入。\n\n**IOC / DI**\n- IOC（控制反转）：对象不再自己 new，而是由 Spring 容器通过反射创建并管理。\n- DI（依赖注入）是 IOC 的落地手段，常见三种方式：构造器注入（推荐，可配合 final、便于测试）、Setter 注入、字段注入（@Autowired）。\n- 好处：解耦、便于替换实现和单元测试、对象生命周期统一托管。\n\n**AOP 核心概念**\n- 切面 Aspect、切点 Pointcut、通知 Advice（Before/After/Around/AfterReturning/AfterThrowing）、连接点 JoinPoint。\n- 底层靠动态代理实现：启动时生成代理对象，调用时先走拦截器链再调目标方法。\n\n**JDK 动态代理 vs CGLIB**\n\n| 对比项 | JDK 动态代理 | CGLIB |\n| 原理 | 基于接口，生成实现相同接口的代理类 | 基于继承，生成目标类的子类 |\n| 要求 | 目标类必须实现接口 | 不能代理 final 类/final 方法 |\n| 生成成本 | 低 | 较高（生成字节码） |\n\n- Spring Boot 2.x 起默认使用 CGLIB（`spring.aop.proxy-target-class=true`），无论是否实现接口。\n\n**口述模板**：IOC 解决对象创建和组装的耦合，AOP 解决横切逻辑复用，底层是动态代理：有接口走 JDK 代理，没有接口或被 final 限制之外默认走 CGLIB 子类代理，Spring Boot 2.x 之后默认 CGLIB。"
+      },
+      {
+        "id": "java-spring-002",
+        "title": "描述 Spring Bean 的完整生命周期",
+        "difficulty": "中等",
+        "tags": [
+          "Spring",
+          "Bean生命周期"
+        ],
+        "answer": "一句话本质：Bean 的生命周期是容器从实例化、依赖注入、初始化回调到销毁的一整条流水线，中间穿插了大量扩展点。\n\n**完整流程**\n1. 解析 BeanDefinition：扫描 @Component / @Bean / XML，把元信息注册进 BeanFactory。\n2. 实例化：调用构造方法（或工厂方法）创建裸对象。\n3. 属性填充：populateBean，注入依赖（此时会递归触发依赖 Bean 的创建，也是循环依赖发生点）。\n4. Aware 回调：BeanNameAware、BeanFactoryAware、ApplicationContextAware 等，让 Bean 感知容器。\n5. BeanPostProcessor.postProcessBeforeInitialization：AOP 代理也可能在此前后生成。\n6. 初始化：先 @PostConstruct，再 InitializingBean.afterPropertiesSet()，最后自定义 init-method。\n7. BeanPostProcessor.postProcessAfterInitialization：**AOP 代理主要在这一步完成**。\n8. Bean 就绪，对外提供服务。\n9. 销毁：容器关闭时先 @PreDestroy，再 DisposableBean.destroy()，最后 destroy-method。\n\n```java\n@Component\npublic class DemoBean implements InitializingBean, DisposableBean {\n  @PostConstruct\n  public void init() { /* 初始化逻辑 */ }\n  @Override\n  public void afterPropertiesSet() { /* 属性装配后 */ }\n  @PreDestroy\n  public void preDestroy() { /* 销毁前清理 */ }\n  @Override\n  public void destroy() { /* 释放资源 */ }\n}\n```\n\n**面试加分点**：BeanPostProcessor 是 Spring 最重要的扩展点，AOP、@Autowired 注解处理、配置加密等都挂在它上面；初始化三件套执行顺序要背：@PostConstruct → afterPropertiesSet → init-method。"
+      },
+      {
+        "id": "java-spring-003",
+        "title": "Spring 是如何解决循环依赖的？为什么需要三级缓存？",
+        "difficulty": "困难",
+        "tags": [
+          "Spring",
+          "循环依赖",
+          "三级缓存"
+        ],
+        "answer": "一句话本质：Spring 通过三级缓存提前暴露「半成品」单例 Bean，只解决单例 + 非构造器注入的循环依赖。\n\n**三级缓存（DefaultSingletonBeanRegistry）**\n- 一级 `singletonObjects`：成品 Bean，初始化完毕。\n- 二级 `earlySingletonObjects`：半成品 Bean，已实例化未填充属性。\n- 三级 `singletonFactories`：ObjectFactory 工厂，存的是「提前暴露引用」的 lambda，用于延迟生成代理。\n\n**以 A 依赖 B、B 依赖 A 为例**\n1. 创建 A：实例化后把 `() -> getEarlyBeanReference(A)` 放入三级缓存，开始填充属性。\n2. 发现需要 B → 创建 B，B 填充属性时需要 A。\n3. B 从三级缓存拿到 A 的 ObjectFactory，调用后得到 A（可能是代理对象），放入二级缓存并删除三级记录。\n4. B 初始化完成进入一级缓存；回到 A，A 注入成品 B，A 也完成。\n\n**为什么是三级而不是两级**\n- 若只有两级，半成品早期就要定死是原始对象还是代理对象；而 AOP 代理本来只在 BeanPostProcessor 后置处理时才生成。\n- 三级缓存存的工厂能在被循环引用时才触发 `getEarlyBeanReference()` 提前生成代理，保证所有引用方拿到的是同一个代理对象。\n\n**解决不了的情况**\n- 构造器注入的循环依赖：实例化阶段就需要对方，直接抛 BeanCurrentlyInCreationException（可用 @Lazy 打破）。\n- prototype 作用域循环依赖：每次都新建，无缓存可复用。\n\n**面试加分点**：Spring Boot 2.6+ 默认 `spring.main.allow-circular-references=false`，即默认禁止循环依赖，官方态度是引导你重构，而不是依赖三级缓存兜底。"
+      },
+      {
+        "id": "java-spring-004",
+        "title": "Spring Bean 有哪些作用域？单例 Bean 存在线程安全问题吗？",
+        "difficulty": "中等",
+        "tags": [
+          "Spring",
+          "Bean作用域",
+          "线程安全"
+        ],
+        "answer": "一句话本质：Bean 默认单例，单例本身不是线程安全问题，「共享可变状态」才是。\n\n**六种作用域**\n\n| 作用域 | 含义 |\n| singleton | 默认，容器中只有一个实例 |\n| prototype | 每次注入/获取都新建 |\n| request | 每个 HTTP 请求一个实例（Web 环境） |\n| session | 每个 HTTP Session 一个实例 |\n| application | 每个 ServletContext 一个实例 |\n| websocket | 每个 WebSocket 会话一个实例 |\n\n**线程安全分析**\n- 无状态 Bean（Service/DAO 只持有不变的依赖）→ 天然线程安全。\n- 有状态 Bean（成员变量读写共享数据，如计数器、缓存 Map）→ 线程不安全。\n\n**解决方案**\n1. 优先把可变状态变成局部变量（栈封闭）。\n2. 必须共享时：用 ThreadLocal 隔离（如数据库连接、SimpleDateFormat）。\n3. 用线程安全容器（ConcurrentHashMap、AtomicXxx）。\n4. 改为 prototype 作用域，但要注意注入进单例后会被固定，需要 @Lookup 或 Provider 每次获取新实例。\n\n```java\n@Component\npublic class Counter {\n  private final ThreadLocal<SimpleDateFormat> fmt =\n      ThreadLocal.withInitial(() -> new SimpleDateFormat(\"yyyy-MM-dd\"));\n}\n```\n\n**口述模板**：Bean 默认单例所以多线程共享同一实例；只要 Bean 无状态就安全，有状态就改用局部变量、ThreadLocal 或并发容器，不建议轻易改 prototype，因为内存与注入语义都有坑。"
+      },
+      {
+        "id": "java-spring-005",
+        "title": "Spring Boot 自动配置的原理是什么？",
+        "difficulty": "中等",
+        "tags": [
+          "SpringBoot",
+          "自动配置"
+        ],
+        "answer": "一句话本质：约定大于配置——把第三方 Bean 的声明式装配打包进 jar，启动时按条件筛选加载。\n\n**核心链路**\n1. `@SpringBootApplication` = `@Configuration` + `@ComponentScan` + `@EnableAutoConfiguration`。\n2. `@EnableAutoConfiguration` 通过 `@Import(AutoConfigurationImportSelector.class)` 导入自动配置类。\n3. 配置类清单来源：\n   - Spring Boot 2.7 之前：`META-INF/spring.factories` 中 `EnableAutoConfiguration` key（SPI 机制）。\n   - Spring Boot 3.x：`META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports` 纯文本清单，不再走 spring.factories。\n4. 每个自动配置类上用 `@ConditionalXxx` 系列条件注解决定是否生效：\n   - @ConditionalOnClass / @ConditionalOnMissingClass：类路径判断。\n   - @ConditionalOnBean / @ConditionalOnMissingBean：用户自己定义了就退让。\n   - @ConditionalOnProperty：配置开关。\n   - @ConditionalOnWebApplication：Web 类型判断。\n5. 属性绑定：`@EnableConfigurationProperties` + `XxxProperties` 把 application.yml 绑定成强类型对象。\n\n```java\n@AutoConfiguration\n@ConditionalOnClass(RedisOperations.class)\n@EnableConfigurationProperties(RedisProperties.class)\npublic class RedisAutoConfiguration {\n  @Bean\n  @ConditionalOnMissingBean\n  public RedisTemplate<Object, Object> redisTemplate(...) { ... }\n}\n```\n\n**口述模板**：启动时 @EnableAutoConfiguration 通过 ImportSelector 读取 imports 清单拿到全部候选自动配置类，再用条件注解按类路径、已有 Bean、配置项逐个过滤，生效的类把 Bean 注册进容器，用户自定义 Bean 因 @ConditionalOnMissingBean 优先。\n\n**面试加分点**：能说出 spring.factories → imports 文件的演进，以及自定义 starter 的三件套（自动配置类 + Properties + imports 注册）。"
+      },
+      {
+        "id": "java-spring-006",
+        "title": "Spring Boot 的启动流程是怎样的？",
+        "difficulty": "中等",
+        "tags": [
+          "SpringBoot",
+          "启动流程"
+        ],
+        "answer": "一句话本质：`SpringApplication.run()` 把「环境准备 → 容器创建 → refresh → Web 服务启动 → 回调」串成一条事件驱动的主线。\n\n**关键步骤**\n1. 创建 SpringApplication：推断应用类型（Servlet/Reactive/非 Web），通过 SPI 加载 `ApplicationContextInitializer` 和 `ApplicationListener`。\n2. 发布 `ApplicationStartingEvent`，启动 StopWatch 计时。\n3. 准备 Environment：解析 application.yml/properties、命令行参数，发布 `ApplicationEnvironmentPreparedEvent`。\n4. 创建并准备 ApplicationContext：执行 Initializer、加载启动类、发布 `ApplicationContextInitializedEvent`。\n5. **refresh(context)**——核心中的核心：\n   - 扫描并注册 BeanDefinition，执行自动配置导入。\n   - 调用 BeanFactoryPostProcessor / BeanDefinitionRegistryPostProcessor。\n   - 注册 BeanPostProcessor。\n   - onRefresh()：Servlet 环境下创建并启动内嵌 Tomcat/Jetty/Undertow。\n   - finishBeanFactoryInitialization：实例化所有非懒加载单例 Bean。\n6. 发布 `ApplicationStartedEvent`。\n7. 回调 `ApplicationRunner` 和 `CommandLineRunner`（适合数据预热、初始化任务）。\n8. 发布 `ApplicationReadyEvent`，启动完成。\n\n```java\nSpringApplication app = new SpringApplication(Application.class);\napp.addListeners(new MyListener());\napp.run(args);\n```\n\n**口述模板**：主线是 run() → new SpringApplication（加载 SPI 初始器与监听器）→ 备 Environment → 建容器 → refresh（BeanDefinition 加载、自动配置、BeanFactory 后处理、单例实例化、内嵌 Web 启动）→ 回调 Runner → 发 Ready 事件。\n\n**面试加分点**：提一句 Spring Boot 3 引入 AOT/GraalVM Native Image，启动流程中 AOT 处理能显著缩短冷启动时间。"
+      },
+      {
+        "id": "java-spring-007",
+        "title": "Spring 声明式事务在哪些场景下会失效？",
+        "difficulty": "中等",
+        "tags": [
+          "Spring",
+          "事务",
+          "失效场景"
+        ],
+        "answer": "一句话本质：@Transactional 靠 AOP 代理织入事务逻辑，凡是绕开代理或让代理「抓不到异常」的写法都会让事务失效。\n\n**常见失效场景**\n1. **同类内部自调用**：this.method() 不走代理，事务通知不生效（最高频考点）。\n2. **方法非 public**：默认事务切面只对 public 方法生效。\n3. **异常被 try-catch 吞掉**：代理收不到异常，认为执行成功就提交了。\n4. **异常类型不匹配**：默认只回滚 RuntimeException 和 Error；抛出 checked 异常需 `rollbackFor = Exception.class`。\n5. **数据库层面不支持**：MyISAM 引擎不支持事务。\n6. **传播行为用错**：PROPAGATION_SUPPORTS / NOT_SUPPORTED / NEVER 下本就不开事务。\n7. **final/static 方法**：CGLIB 靠子类重写实现代理，final 无法重写。\n8. **多线程**：事务绑定在 ThreadLocal 的 Connection 上，新线程拿不到同一个事务。\n9. **代理未生效**：未被 Spring 管理（自己 new 的对象）、@EnableTransactionManagement 未开启。\n10. **嵌套事务中内层回滚标记污染**：REQUIRED 下内层异常被捕获但事务已标记 rollback-only，外层提交时报 UnexpectedRollbackException。\n\n```java\n@Transactional(rollbackFor = Exception.class)\npublic void save() {\n  try { riskyOp(); } catch (Exception e) { /* 吞掉 → 不回滚 */ }\n}\n```\n\n**口述模板**：先讲根因——事务基于代理；再分类举例：绕开代理（自调用、final、非托管对象）、异常语义（被吞、checked 异常）、环境不支持（MyISAM、多线程、传播行为）。\n\n**面试加分点**：能主动提到 rollback-only 污染这个隐蔽坑，会明显拉开差距。"
+      },
+      {
+        "id": "java-spring-008",
+        "title": "@Transactional 的传播行为和隔离级别分别有哪些？",
+        "difficulty": "中等",
+        "tags": [
+          "Spring",
+          "事务",
+          "传播行为",
+          "隔离级别"
+        ],
+        "answer": "一句话本质：传播行为决定「当前已有事务时我要不要加入/新建/不用」，隔离级别决定并发事务之间可见性的强弱。\n\n**七种传播行为**\n\n| 传播行为 | 语义 |\n| REQUIRED（默认） | 有事务就加入，没有就新建 |\n| REQUIRES_NEW | 挂起当前事务，独立开一个新事务（独立提交/回滚） |\n| NESTED | 在现有事务内开 SavePoint 嵌套执行，回滚只回滚到保存点 |\n| SUPPORTS | 有事务就用，没有就非事务执行 |\n| NOT_SUPPORTED | 挂起当前事务，强制非事务执行 |\n| MANDATORY | 必须已有事务，否则抛异常 |\n| NEVER | 必须没有事务，否则抛异常 |\n\n- REQUIRES_NEW vs NESTED 是高频对比：前者是真·独立事务（用另一条连接），内层回滚不影响外层；后者共享同一事务靠 JDBC SavePoint，外层回滚会带着内层一起回。\n\n**五种隔离级别**\n- DEFAULT：跟随数据库（MySQL InnoDB 默认 RR，Oracle/PG 默认 RC）。\n- READ_UNCOMMITTED：会脏读。\n- READ_COMMITTED：防脏读，会不可重复读。\n- REPEATABLE_READ：防不可重复读，MySQL 靠 MVCC + next-key lock 基本解决幻读。\n- SERIALIZABLE：完全串行，性能最差。\n\n```java\n@Transactional(\n  propagation = Propagation.REQUIRES_NEW,\n  isolation = Isolation.READ_COMMITTED,\n  rollbackFor = Exception.class,\n  timeout = 10)\npublic void writeLog() { ... }\n```\n\n**口述模板**：先报默认 REQUIRED 和 DEFAULT；重点讲 REQUIRES_NEW 与 NESTED 的区别；隔离级别用脏读/不可重复读/幻读三个问题逐级对照说明。"
+      },
+      {
+        "id": "java-spring-009",
+        "title": "同类内部方法调用导致 AOP / 事务失效，怎么解决？",
+        "difficulty": "中等",
+        "tags": [
+          "Spring",
+          "AOP",
+          "事务",
+          "自调用"
+        ],
+        "answer": "一句话本质：this 调用走的是原始对象而非代理对象，所有基于代理的增强（事务、缓存、异步）都会失效。\n\n**失效原因**\n- Spring AOP 是运行期代理，外部调用拿到的是代理对象；方法内部 `this.b()` 直接调用目标对象，拦截器链被完全绕过。\n\n**四种解决方案**\n\n1. **拆分 Bean**（最推荐）：把需要增强的方法挪到另一个 Service，天然走代理。\n\n2. **自我注入**：把自己当依赖注入，调用代理版本。\n```java\n@Service\npublic class OrderService {\n  @Autowired\n  @Lazy // 避免循环依赖问题\n  private OrderService self;\n\n  public void create() { self.txMethod(); }\n\n  @Transactional\n  public void txMethod() { ... }\n}\n```\n\n3. **暴露当前代理**：开启 `exposeProxy` 后从 AopContext 取。\n```java\n@EnableAspectJAutoProxy(exposeProxy = true)\n// 调用处\n((OrderService) AopContext.currentProxy()).txMethod();\n```\n- 缺点：强耦合 Spring API，且本质还是 ThreadLocal 存代理。\n\n4. **ApplicationContext 获取**：`ctx.getBean(OrderService.class).txMethod()`，拿到的就是代理。\n\n**口述模板**：先答根因——AOP 基于代理，this 不经过代理；再给方案排序：优先拆类，其次自我注入或 exposeProxy + AopContext.currentProxy()，项目里我最常用拆类 + 自注入。\n\n**面试加分点**：同理 @Async、@Cacheable、@Scheduled 同类自调用也全部失效，答一个能带出一片。"
+      },
+      {
+        "id": "java-spring-010",
+        "title": "描述 SpringMVC 处理一个 HTTP 请求的完整流程",
+        "difficulty": "简单",
+        "tags": [
+          "Spring",
+          "SpringMVC"
+        ],
+        "answer": "一句话本质：前端控制器 DispatcherServlet 统一接收请求，按「映射 → 适配 → 拦截 → 执行 → 渲染」的管道把请求分发出去。\n\n**处理流程**\n1. 请求进入 `DispatcherServlet`（前置 Servlet，拦截所有映射路径）。\n2. 遍历 `HandlerMapping`（如 RequestMappingHandlerMapping），根据 URL 和请求方法找到 HandlerMethod（Controller 方法）。\n3. 找到匹配的 `HandlerAdapter`（如 RequestMappingHandlerAdapter）负责调用。\n4. 依次执行拦截器 `preHandle`，任一返回 false 则中断。\n5. HandlerAdapter 做参数解析（`HandlerMethodArgumentResolver` 处理 @RequestBody/@RequestParam/PathVariable）和数据绑定、校验。\n6. 反射调用 Controller 方法得到返回值。\n7. `HandlerMethodReturnValueHandler` 处理返回值：@ResponseBody 走 `HttpMessageConverter` 序列化为 JSON；视图场景走 ViewResolver 渲染。\n8. 执行拦截器 `postHandle`。\n9. 响应写出后执行 `afterCompletion`（无论是否异常）。\n\n**异常兜底**\n- 过程中抛出的异常交给 `HandlerExceptionResolver`，@ControllerAdvice + @ExceptionHandler 就在这里接管，统一返回错误体。\n\n**口述模板**：DispatcherServlet → HandlerMapping 找处理器 → HandlerAdapter 执行 → 拦截器前/后 → 参数解析与结果转换（ArgumentResolver / ReturnValueHandler / HttpMessageConverter）→ 异常统一走 ExceptionResolver。\n\n**面试加分点**：提一下 Spring Boot 里 DispatcherServlet 由 `DispatcherServletAutoConfiguration` 自动注册，拦截路径默认 `/`，并与 WebFlux 的 DispatcherHandler 做一嘴对比。"
+      },
+      {
+        "id": "java-spring-011",
+        "title": "Spring Cloud 全家桶有哪些核心组件？各自解决什么问题？",
+        "difficulty": "简单",
+        "tags": [
+          "SpringCloud",
+          "微服务"
+        ],
+        "answer": "一句话本质：Spring Cloud 是微服务治理套件，每个组件对应分布式系统的一类痛点。\n\n**Spring Cloud Alibaba 主流组合（当前事实标准）**\n\n| 组件 | 解决问题 |\n| Nacos | 服务注册发现 + 分布式配置中心（二合一） |\n| OpenFeign / Dubbo | 声明式 RPC 远程调用 |\n| Spring Cloud Gateway | 统一网关：路由、鉴权、限流 |\n| Sentinel | 流量控制、熔断降级、系统保护 |\n| Seata | 分布式事务（AT/TCC/Saga/XA） |\n| LoadBalancer | 客户端负载均衡（Ribbon 停更后的官方替代） |\n| RocketMQ / Kafka | 异步解耦、削峰、事务消息 |\n\n**官方 Netflix 系（多数已停更，面试提一句即可）**\n- Eureka（注册中心）、Ribbon（负载均衡）、Hystrix（熔断器，由 Sentinel/Resilience4j 接替）、Zuul（网关，由 Gateway 接替）、Spring Cloud Config（配置中心，被 Nacos 挤压）。\n\n**典型调用链**\n服务启动注册到 Nacos → 网关 Gateway 接收外部流量 → OpenFeign + LoadBalancer 从 Nacos 拉实例并负载均衡调用 → Sentinel 限流熔断 → 跨库写操作由 Seata 保证一致性 → 配置变更从 Nacos 热刷新。\n\n**口述模板**：按「注册发现、配置、调用、网关、保护、事务、负载均衡」七个维度逐个报组件名，再补一句 Netflix 系已停更、现在主流是 Alibaba 套件，会显得跟得上技术演进。"
+      },
+      {
+        "id": "java-spring-012",
+        "title": "Nacos 作为注册中心和配置中心的原理分别是什么？",
+        "difficulty": "中等",
+        "tags": [
+          "SpringCloud",
+          "Nacos"
+        ],
+        "answer": "一句话本质：注册中心靠「上报 + 心跳/长连接保活 + 服务端推送变更」，配置中心靠「长轮询拉取 + 本地快照」。\n\n**注册中心原理**\n- 服务启动把实例信息（ip:port、元数据）注册到 Nacos Server。\n- 实例分两类：\n  - **临时实例**：客户端定时心跳（默认 5s），服务端 15s 无心跳标记不健康、30s 剔除；走 **Distro 协议（AP）**，各节点平等、异步同步数据。\n  - **持久实例**：服务端主动 TCP 探测，宕机不剔除只标记不健康；走 **Raft 协议（CP）**，用于 MySQL、Redis 这类基础组件注册。\n- 消费者侧：本地缓存服务列表 + 订阅变更，Nacos 2.x 用 gRPC 长连接秒级推送（1.x 是 UDP 推送 + 定时拉取兜底）。\n\n**配置中心原理**\n- 配置按 `namespace / group / dataId` 三维隔离。\n- 客户端启动拉取配置并落本地快照文件（服务端挂了也能用快照启动）。\n- 变更感知用**长轮询**：客户端发起 29.5s 的长轮询请求，服务端有变更立即返回，没有则 hold 到超时，兼顾实时性与成本；Nacos 2.x 改为 gRPC 推送。\n- `@RefreshScope` / @NacosValue 注解的 Bean 在配置变更时销毁重建或刷新属性。\n\n**口述模板**：注册侧答「临时实例心跳 AP/Distro、持久实例探测 CP/Raft、客户端缓存 + 推送」；配置侧答「长轮询 + 本地快照 + RefreshScope 热刷新」。\n\n**面试加分点**：能讲清 Nacos 一个产品同时支持 AP 和 CP 两种一致性模型，是这个题最出彩的地方。"
+      },
+      {
+        "id": "java-spring-013",
+        "title": "Sentinel 的限流熔断是怎么实现的？和 Hystrix 有什么区别？",
+        "difficulty": "中等",
+        "tags": [
+          "SpringCloud",
+          "Sentinel",
+          "熔断限流"
+        ],
+        "answer": "一句话本质：Sentinel 用责任链式插槽 + 滑动时间窗统计实时指标，按规则对流量做控制和熔断。\n\n**工作原理**\n- 资源（接口/方法）被 `@SentinelResource` 或适配器埋点后，调用经过 ProcessorSlot 责任链：NodeSelector → ClusterBuilder → Statistic（滑动窗口统计 QPS/RT/异常数）→ FlowSlot（流控）→ DegradeSlot（熔断）。\n- 统计基于 LeapArray 滑动窗口（默认秒级窗口拆成多个样本桶），写时更新、读时聚合。\n\n**流控规则**\n- 阈值类型：QPS / 并发线程数。\n- 流控效果：直接拒绝、Warm Up 冷启动（预热期内阈值线性爬升）、匀速排队（漏桶）。\n\n**熔断规则（三种策略）**\n- 慢调用比例：RT 超阈值 + 比例超阈值触发。\n- 异常比例、异常数。\n- 熔断后进入探测期，半开试探恢复。\n\n**与 Hystrix 对比**\n\n| 维度 | Sentinel | Hystrix |\n| 隔离手段 | 信号量（并发线程数），不创建额外线程池 | 线程池/信号量隔离，线程池开销大 |\n| 熔断策略 | 慢调用比例/异常比例/异常数，更丰富 | 仅失败比例 |\n| 控制台 | 开箱即用的规则管理控制台 | 无（需搭 Turbine） |\n| 维护状态 | 活跃 | 2018 年起停更 |\n\n**口述模板**：先讲插槽链 + 滑动窗口的实现骨架，再列流控三种效果和熔断三种策略，最后用隔离手段、熔断策略丰富度、控制台、维护状态四点对比 Hystrix。\n\n**面试加分点**：补一句热点参数限流（按参数维度限流，如秒杀商品 ID）和系统自适应保护（按 Load/RT 整体入口流量控制）。"
+      },
+      {
+        "id": "java-spring-014",
+        "title": "OpenFeign 和 Dubbo 的 RPC 调用原理分别是什么？序列化怎么做？",
+        "difficulty": "困难",
+        "tags": [
+          "SpringCloud",
+          "OpenFeign",
+          "Dubbo",
+          "RPC"
+        ],
+        "answer": "一句话本质：Feign 是「接口 + 注解 → HTTP 调用」的声明式封装，Dubbo 是「代理 + 私有协议 + Netty 长连接」的高性能 RPC 框架。\n\n**OpenFeign 原理**\n1. `@EnableFeignClients` 扫描 `@FeignClient` 接口，为每个接口生成 JDK 动态代理并注册为 Bean。\n2. 调用方法进入 InvocationHandler，把注解元数据（@GetMapping/@RequestParam 等）组装成 `RequestTemplate`。\n3. `Encoder`（默认 Jackson）序列化请求体，`Client` 发送 HTTP 请求：默认 JDK HttpURLConnection，可换 Apache HttpClient / OkHttp。\n4. 集成 LoadBalancer：从注册中心拉服务列表，按策略挑实例，把 `service-name` 替换成真实 ip:port。\n5. `Decoder` 把响应反序列化成返回值；配合 Sentinel/熔断器做 fallback。\n\n**Dubbo 原理**\n1. 服务提供方启动后把接口 + 地址注册到注册中心（Nacos/ZK），并暴露 Netty 端口。\n2. 消费方订阅地址列表，生成接口代理（Javassist/JDK）。\n3. 调用时经过：Mock → 集群容错（Failover 默认重试 2 次/Failfast/Failsafe）→ 负载均衡（Random/LeastActive/ConsistentHash）→ 序列化 → Netty NIO 长连接发送 Dubbo 协议报文。\n4. 提供方 Netty 收到请求，反序列化、分发到业务线程池执行，原路写回结果。\n\n**序列化**\n- Feign：HTTP 文本协议，主流 JSON（Jackson/Gson），可读性好、体积大。\n- Dubbo：二进制序列化，默认 Hessian2（3.x 默认 Fastjson2），可选 Protobuf/Kryo；体积小、速度快，但跨语言差。\n\n**对比总结**：Feign 走 HTTP/REST，生态天然亲和 SpringCloud、跨语言友好；Dubbo 私有二进制协议 + 长连接，性能更高、治理能力更细（方法级路由、版本、分组）。\n\n**口述模板**：Feign 按「注解扫描 → 动态代理 → 模板拼装 → Client 发送 → LB 选址 → 编解码」讲；Dubbo 按「注册寻址 → 代理 → 容错/负载均衡 → 序列化 → Netty 长连接」讲；最后用协议和生态差异收尾。"
+      },
+      {
+        "id": "java-spring-015",
+        "title": "Spring Cloud Gateway 的作用是什么？有哪些常见过滤器？",
+        "difficulty": "简单",
+        "tags": [
+          "SpringCloud",
+          "Gateway"
+        ],
+        "answer": "一句话本质：Gateway 是微服务的统一流量入口，基于 WebFlux/Netty 的非阻塞网关，把路由、鉴权、限流等横切能力收敛到一处。\n\n**核心作用**\n- 统一入口：对外只暴露网关，隐藏内部服务拓扑。\n- 路由转发 + 负载均衡（lb://service-name 对接注册中心）。\n- 鉴权/认证、限流熔断、灰度发布、跨域处理、日志监控。\n\n**三要素模型**\n- Route：id + uri + predicates + filters。\n- Predicate：匹配条件，如 Path、Method、Header、Query、After/Between 时间窗。\n- Filter：分 GatewayFilter（作用于单条路由）和 GlobalFilter（全局所有请求）。\n\n**常见过滤器**\n- 内置 GatewayFilter：`StripPrefix=n` 去前缀、`AddRequestHeader` 加头、`RequestRateLimiter`（Redis+Lua 令牌桶限流）、`Retry`、`CircuitBreaker`（对接 Resilience4j）、`DedupeResponseHeader`。\n- 自定义 GlobalFilter：登录态校验（解析 Token 透传 userId）、灰度路由（按 header 路由到 metadata 标记的实例）、统一打点日志。\n\n```yaml\nroutes:\n  - id: order\n    uri: lb://order-service\n    predicates: [Path=/order/**]\n    filters:\n      - StripPrefix=1\n      - name: RequestRateLimiter\n        args:\n          redis-rate-limiter.replenishRate: 50\n          redis-rate-limiter.burstCapacity: 100\n```\n\n**口述模板**：作用按「统一入口 + 路由转发 + 治理横切」讲；模型背 Route/Predicate/Filter 三要素；过滤器举 StripPrefix、RequestRateLimiter、鉴权 GlobalFilter 三个典型即可。\n\n**面试加分点**：Gateway 是 Netty + WebFlux 异步非阻塞模型，不要用阻塞 IO 写自定义过滤器，长任务要切到自定义线程池。"
+      },
+      {
+        "id": "java-spring-016",
+        "title": "分布式事务有哪些解决方案？Seata 的 AT 和 TCC 模式原理是什么？",
+        "difficulty": "困难",
+        "tags": [
+          "SpringCloud",
+          "分布式事务",
+          "Seata"
+        ],
+        "answer": "一句话本质：单机 ACID 无法跨库跨服务，业界方案分「强一致 2PC/XA」和「最终一致 TCC/Saga/消息表/AT」两大阵营，互联网主流用最终一致。\n\n**Seata 角色与 AT 模式**\n- 三角色：TM（事务管理器，发起全局事务）、RM（资源管理器，代理数据源）、TC（事务协调器，独立部署，维护全局事务状态）。\n- AT 两阶段：\n  1. 一阶段：RM 拦截业务 SQL，解析前后镜像写入 `undo_log`，本地事务直接提交并上报分支状态，全局锁记录到 TC。\n  2. 二阶段：全局提交则异步删 undo_log；全局回滚则用 undo_log 反向补偿。\n- 特点：业务无侵入，但依赖全局锁，写冲突场景吞吐受限。\n\n**TCC 模式**\n- Try 预留资源 → Confirm 确认提交 → Cancel 取消释放，三个方法都要业务自己写。\n- 必须处理三个坑：幂等（Confirm/Cancel 可能重试）、空回滚（Try 未执行就收到 Cancel）、悬挂（Cancel 先于 Try 到达）。\n\n**其他主流方案**\n- **本地消息表**：业务表 + 消息表同库事务写入，定时任务重试投递，消费方幂等处理——最简单可靠，适合异步场景。\n- **RocketMQ 事务消息**：half 消息 + 本地事务执行 + 回查机制，保证「本地事务成功则消息必达」。\n- **Saga**：长事务拆成一串本地事务，每个带补偿动作，失败按序反向补偿（状态机编排）。\n\n**选型建议**\n- 短事务、低并发跨库写 → Seata AT。\n- 核心链路、对性能敏感 → TCC 或事务消息。\n- 可异步化的场景（通知、积分）→ 本地消息表/MQ 事务消息最优。\n\n**口述模板**：先抛「强一致 vs 最终一致」的分类框架，再展开 Seata 三角色和 AT 两阶段（强调 undo_log 与全局锁），TCC 讲 Try/Confirm/Cancel 加幂等、空回滚、悬挂三坑，最后给选型。"
+      },
+      {
+        "id": "java-spring-017",
+        "title": "什么是服务雪崩？微服务中有哪些保护手段？",
+        "difficulty": "中等",
+        "tags": [
+          "SpringCloud",
+          "高可用",
+          "服务雪崩"
+        ],
+        "answer": "一句话本质：一个下游服务的故障沿调用链向上放大，耗尽上游线程/连接资源，像滚雪球一样拖垮整个系统。\n\n**雪崩成因**\n- 下游响应变慢或宕机 → 上游调用线程阻塞堆积 → 上游自身资源耗尽开始超时 → 更上游继续堆积，级联放大。\n\n**保护手段（按防御层次）**\n\n1. **超时控制**：所有 RPC/HTTP/DB 调用必须设超时，防止线程无限阻塞——最基础也最容易漏。\n2. **限流**：入口侧（Gateway/Sentinel）按 QPS/并发数削峰，只放系统扛得住的量。\n3. **熔断**：下游错误率/慢调用比例超阈值后，一段时间内直接失败快速返回（Sentinel DegradeRule），给下游喘息时间，半开探测恢复。\n4. **隔离**：舱壁模式——按服务/资源划分线程池或信号量，一个依赖挂了不拖垮全部；Dubbo/Feign 可配独立线程池。\n5. **降级兜底**：fallback 返回缓存数据、默认值或友好提示，保住核心链路。\n6. **异步化 + MQ 削峰**：非关键路径改消息队列，把瞬时洪峰摊平。\n7. **容量保障**：压测定水位、自动扩缩容、多级缓存减少穿透到 DB。\n\n```java\n@SentinelResource(value = \"queryOrder\", fallback = \"queryOrderFallback\")\npublic Order queryOrder(Long id) { ... }\n```\n\n**口述模板**：先画雪崩链条（下游慢→上游堆积→级联），再按「超时 → 限流 → 熔断 → 隔离 → 降级 → 扩容」的纵深防御顺序逐层讲，每层点出对应组件（Sentinel/Gateway/线程池/MQ）。\n\n**面试加分点**：强调「先超时、再熔断」的顺序依赖关系——没有合理超时，熔断指标都是滞后的。"
+      },
+      {
+        "id": "java-spring-018",
+        "title": "什么是接口幂等性？有哪些实现方案？",
+        "difficulty": "中等",
+        "tags": [
+          "Spring",
+          "幂等",
+          "分布式"
+        ],
+        "answer": "一句话本质：同一请求执行一次和执行 N 次，对系统状态的影响完全一致。\n\n**为什么需要**\n- 前端重复提交、网关/客户端超时重试、MQ 重复投递（at-least-once）、定时任务重跑——分布式环境下重复请求是必然事件。\n\n**常见实现方案**\n\n| 方案 | 适用场景 |\n| 数据库唯一索引/主键 | 新增类（订单号唯一约束），靠 DuplicateKey 拦截 |\n| Token + Redis | 表单/下单接口：先领 token，提交时 `SETNX/DEL` 校验一次性 |\n| Redis SETNX 去重 | 用业务幂等键（userId+bizNo）加锁占位 |\n| 乐观锁 | 更新类：`version` 字段或 `status = 旧值` 条件更新 |\n| 状态机校验 | 订单流转：仅允许 `待支付→已支付`，非法跃迁拒绝 |\n| 去重表/MQ 消费表 | 消息消费：msgId 落去重表，重复直接 ack |\n\n**Token 方案示例**\n```java\n// 1. 下单页面前先申请 token 并存 Redis\nString token = UUID.randomUUID().toString();\nredis.set(\"idem:\" + token, \"1\", 60, SECONDS);\n\n// 2. 提交时用 Lua 保证「校验 + 删除」原子\nLong ok = redis.eval(DEL_IF_EXIST, List.of(\"idem:\" + token));\nif (ok == 0) throw new BizException(\"重复提交\");\norderService.create(req); // 真正下单\n```\n\n**注意点**\n- token 校验和业务写库不是天然原子，极端情况仍需唯一索引兜底——「防重 + 兜底」组合拳最稳。\n- MQ 消费者幂等是必答题：msgId 去重表或基于业务键的判重。\n\n**口述模板**：先定义 + 列重复请求来源，再按「新增用唯一索引、更新用乐观锁/状态机、接口提交用 token+Redis、消费端用去重表」分类给方案，最后补一句原子性需要唯一索引兜底。\n\n**面试加分点**：主动区分「接口幂等」与「MQ 消费幂等」两个层面，并强调 Redis 校验非原子性、需要数据库唯一约束兜底。"
+      }
+    ]
+  }
+]

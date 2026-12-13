@@ -1,0 +1,148 @@
+[
+  {
+    "bank": "java",
+    "category": "Java并发",
+    "questions": [
+      {
+        "id": "java-conc-001",
+        "title": "Java中创建线程有哪几种方式？它们有什么区别？",
+        "difficulty": "简单",
+        "tags": ["Java", "并发"],
+        "answer": "一句话本质：Java 中线程只有一个来源——Thread.start() 创建内核线程并调用 run()，其他方式只是「任务怎么交给线程」的不同包装。\n\n常见四种方式：\n1. **继承 Thread**：重写 run()，直接 start()。简单但占用了唯一的父类名额，业务代码与线程机制耦合。\n2. **实现 Runnable**：重写 run()，new Thread(runnable).start()。推荐方式：任务与执行机制解耦，可复用，类还能继承别的类。\n3. **实现 Callable + FutureTask**：call() 有返回值、能抛受检异常；通过 Future.get() 阻塞拿结果。\n4. **线程池提交任务**：ExecutorService.execute(Runnable) / submit(Callable)。本质是线程池内部用 Worker + Runnable 封装，生产环境必须用这个。\n\n区别要点：\n- Runnable 无返回值、不能抛受检异常；Callable 有返回值、可抛异常，但结果要 get() 才拿到。\n- 「继承 Thread」和「实现 Runnable」在并发层面无差别，真正的线程仍由 Thread 创建。\n- lambda、Timer、Spring @Async 等最终都归结到上面几种。\n\n口述模板：「创建线程本质是调 Thread.start()，四种方式只是任务载体不同：继承 Thread 耦合度高，Runnable 解耦推荐，Callable 要返回值，生产上统一走线程池。」\n\n面试加分点：补一句「start() 调本地方法 start0() 创建系统线程，重复调 start() 抛 IllegalThreadStateException」；强调实际项目用自定义 ThreadFactory 命名线程便于排查。"
+      },
+      {
+        "id": "java-conc-002",
+        "title": "线程的生命周期有哪几种状态？如何流转？",
+        "difficulty": "简单",
+        "tags": ["Java", "并发", "线程"],
+        "answer": "一句话本质：Thread.State 枚举定义 6 种状态——NEW、RUNNABLE、BLOCKED、WAITING、TIMED_WAITING、TERMINATED，状态由 JVM 维护，可用 getState() 观测。\n\n六种状态：\n- **NEW**：new Thread() 后未 start()。\n- **RUNNABLE**：调了 start()，包含「就绪」和「运行中」两层，JVM 不区分。\n- **BLOCKED**：等进入 synchronized 临界区（等监视器锁）。\n- **WAITING**：无期限等待——wait()/join()/LockSupport.park()，需别人唤醒。\n- **TIMED_WAITING**：限期等待——sleep(ms)/wait(ms)/join(ms)/parkNanos()。\n- **TERMINATED**：run() 执行完或异常退出。\n\n关键流转：\n- 抢 synchronized 锁失败 → BLOCKED（不是 WAITING，这是高频坑）。\n- wait() 释放锁进 WAITING；被 notify 后要重新竞争锁，先 BLOCKED 再 RUNNABLE。\n- sleep() 不释放锁；join() 底层就是 wait()。\n\n| 方法 | 是否释放锁 | 去向 |\n|------|-----------|------|\n| sleep | 否 | TIMED_WAITING |\n| wait | 是 | WAITING |\n| join | 是 | WAITING |\n| yield | 否 | RUNNABLE |\n\n口述模板：「Java 线程六个状态，注意 BLOCKED 只对应 synchronized 抢锁失败，Lock 锁等待走 WAITING（park）；wait 释放锁而 sleep 不释放，这是必问点。」\n\n面试加分点：区分 BLOCKED vs WAITING；提到 OS 层线程是五态模型（新建/就绪/运行/阻塞/死亡），JVM 把就绪和运行合并成 RUNNABLE。"
+      },
+      {
+        "id": "java-conc-003",
+        "title": "synchronized 的底层原理是什么？锁升级过程是怎样的？",
+        "difficulty": "困难",
+        "tags": ["Java", "并发", "JUC"],
+        "answer": "一句话本质：synchronized 是 JVM 级监视器锁——代码块靠 monitorenter/monitorexit 字节码，方法靠 ACC_SYNCHRONIZED 标志；底层靠对象头 Mark Word 记录锁状态，JDK6 后引入偏向→轻量→重量级三级升级。\n\n两层实现：\n- 代码块：编译成 monitorenter + monitorexit（两条 exit，一条兜异常路径），操作对象头。\n- 方法：方法表加 ACC_SYNCHRONIZED，隐式对 this（实例方法）或 Class 对象（静态方法）加锁。\n\n锁升级（只能升不能降，针对同一对象）：\n1. **无锁**：对象刚创建。\n2. **偏向锁**：单线程反复进入时，Mark Word 只记线程 ID，连 CAS 都省；出现第二个线程竞争，在安全点撤销偏向。JDK15 起默认关闭（JEP 374），维护成本高。\n3. **轻量级锁**：线程在栈帧开辟 Lock Record，用 CAS 把 Mark Word 指向它；抢不到的线程自旋（自适应自旋，约 10 次左右）。\n4. **重量级锁**：自旋失败/竞争激烈后膨胀，Mark Word 指向 ObjectMonitor（C++ 对象），未抢到锁的线程进 _entryList 挂起（BLOCKED），靠 OS 互斥量唤醒。\n\n配套优化：\n- 锁消除：JIT 逃逸分析去掉不可能被共享的锁。\n- 锁粗化：连续小段加锁合并成一大段。\n\n口述模板：「synchronized 核心在对象头 Mark Word + ObjectMonitor。无竞争走偏向（JDK15 后默认关），低竞争 CAS 轻量锁自旋，高竞争膨胀成重量级靠 monitor 挂起。这样无竞争接近无锁开销，高竞争又不空转。」\n\n面试加分点：能说出 Mark Word 结构（hashcode/分代年龄/锁标志位 01/00/10/11）和 ObjectMonitor 的 _owner/_entryList/_waitSet 三个字段，属于背出来就稳的细节。"
+      },
+      {
+        "id": "java-conc-004",
+        "title": "volatile 保证了什么？不能保证什么？",
+        "difficulty": "中等",
+        "tags": ["Java", "并发", "volatile"],
+        "answer": "一句话本质：volatile 保证可见性（写后立即刷主存）和有序性（禁止指令重排），但不保证原子性——i++ 这种复合操作照样丢更新。\n\n两个保证：\n- **可见性**：写 volatile 变量强制刷回主存、读强制从主存加载（底层 lock 前缀指令 + 内存屏障），绕过工作内存缓存。\n- **有序性**：编译器和 CPU 不允许相关指令重排——写前 StoreStore、写后 StoreLoad，读前 LoadLoad、读后 LoadStore 屏障。\n\n不能保证：\n- **原子性**：count++ 是读-改-写三步，两线程可能读到同一旧值。必须换 AtomicInteger 或加锁。\n\n经典应用——双重检查锁单例：\n```java\nclass Singleton {\n    private static volatile Singleton instance;\n    static Singleton getInstance() {\n        if (instance == null) {            // 第一读，无锁快路径\n            synchronized (Singleton.class) {\n                if (instance == null)      // 第二读，在锁内\n                    instance = new Singleton(); // volatile 防重排\n            }\n        }\n        return instance;\n    }\n}\n```\n没有 volatile 时 new 会被重排成「先赋引用后初始化」，别的线程可能拿到半初始化对象。\n\n其他用法：状态标志位（volatile boolean running 优雅停机）、一写多读的轻量同步。\n\n口述模板：「volatile 解决可见性和有序性，靠内存屏障实现；不保证原子性所以自增不安全。最经典的落地是 DCL 单例防重排和 running 标志位停机。」\n\n面试加分点：说出 lock 前缀指令触发缓存一致性协议（MESI）使其他核缓存行失效，比只说「刷新主存」深一层。"
+      },
+      {
+        "id": "java-conc-005",
+        "title": "synchronized 和 ReentrantLock 有什么区别？怎么选择？",
+        "difficulty": "中等",
+        "tags": ["Java", "并发", "JUC"],
+        "answer": "一句话本质：两者都是可重入独占锁；synchronized 是 JVM 关键字托管锁，ReentrantLock 是 API 层手动锁，功能更强但要自己 unlock。\n\n| 维度 | synchronized | ReentrantLock |\n|------|-------------|---------------|\n| 层级 | JVM/字节码 | JDK API（基于 AQS） |\n| 加解锁 | 自动进入/退出 | lock()/unlock()，必须在 finally 里释放 |\n| 公平性 | 仅非公平 | 构造传 true 可选公平锁 |\n| 可中断 | 阻塞时不可中断 | lockInterruptibly() 可响应中断 |\n| 超时 | 不支持 | tryLock(timeout) 可超时放弃 |\n| 条件队列 | 一个 wait/notify | 可 newCondition() 建多个等待队列 |\n| 状态观测 | 无 | isLocked()/getHoldCount() 等 |\n\n选择建议：\n- 简单临界区优先 synchronized：代码少、JVM 有锁升级优化、不会忘释放。\n- 需要「可中断、超时抢锁、公平锁、多条件变量」时上 ReentrantLock。\n- ReentrantLock 忘 unlock() 就死锁，一定 try/finally。\n\n性能对比：JDK6 之前 ReentrantLock 明显更快；JDK6 之后 synchronized 做了锁升级，低竞争下两者差不多；高竞争下 ReentrantLock 灵活性占优。\n\n口述模板：「功能上 ReentrantLock 是 synchronized 的超集——公平、可中断、超时、多条件队列只有它有；代价是手动管锁要 try/finally。默认用 synchronized，要高级特性才上 Lock。」\n\n面试加分点：公平锁靠 AQS 队列按序唤醒所以吞吐低；synchronized 的 wait/notify 等价于 Lock 的 await/signal 但只有一个条件队列。"
+      },
+      {
+        "id": "java-conc-006",
+        "title": "CAS 的原理是什么？ABA 问题怎么解决？",
+        "difficulty": "中等",
+        "tags": ["Java", "并发", "CAS"],
+        "answer": "一句话本质：CAS（Compare-And-Swap）是 CPU 的一条原子指令——比较内存值和预期值，相等才写入新值；Java 通过 Unsafe.compareAndSwapXXX + volatile 变量实现乐观锁。\n\n工作流程（以 AtomicInteger.incrementAndGet 为例）：\n1. 读到当前值 oldValue；\n2. 算出 newValue = oldValue + 1；\n3. CAS(var, offset, oldValue, newValue)：内存里还是 oldValue 则替换返回 true，否则 false 循环重试（自旋）。\n\n优点：无锁、不阻塞线程，低竞争下比 synchronized 快。\n\n缺点三连：\n- **自旋开销**：高竞争时大量线程 CAS 失败空转，烧 CPU（LongAdder 就是为这个生的）。\n- **只管单变量**：多变量要合成一个对象或用 AtomicReference。\n- **ABA 问题**：值从 A 变 B 又变回 A，CAS 检查「没动过」实际动过。\n\nABA 怎么解：\n- 业务不关心过程（如余额自增）→ 无所谓；\n- 关心过程 → **AtomicStampedReference**：值 + 版本号 stamp 一起 CAS，A→B→A 时 stamp 变了照样失败；AtomicMarkableReference 只标「是否变过」。\n\nABA 经典危害：无锁栈 pop——头节点 A 被 pop 又插回，链表断链。\n\n口述模板：「CAS 是一条 CPU 原子指令，乐观锁核心，失败自旋重试。三大缺点：自旋耗 CPU、只管单变量、ABA。ABA 的解法是加版本号，用 AtomicStampedReference。」\n\n面试加分点：讲 Unsafe + valueOffset 字段偏移定位、JDK9 后 VarHandle 替代 Unsafe 的演进；指出 LongAdder 用「热点分散」思路治自旋。"
+      },
+      {
+        "id": "java-conc-007",
+        "title": "AQS 的核心思想是什么？",
+        "difficulty": "困难",
+        "tags": ["Java", "并发", "AQS"],
+        "answer": "一句话本质：AQS（AbstractQueuedSynchronizer）是 JUC 的骨架——一个 volatile int state 表示资源状态 + 一个 CLH 变体 FIFO 双向队列管理排队线程，独占/共享两种模式覆盖锁、信号量、闭锁等几乎所有同步器。\n\n两大核心组件：\n- **state**：volatile int，含义由子类定义——ReentrantLock 里是重入次数，Semaphore 里是许可数，CountDownLatch 里是倒数计数。\n- **CLH 队列**：Node 双向链表，每个 Node 记线程、waitStatus（0/CANCELLED/SIGNAL/CONDITION/PROPAGATE）。头节点是占着锁的哨兵空节点，后继节点排队。\n\n独占模式流程（以 lock 为例）：\n1. tryAcquire(state)——子类实现，CAS 抢 state；\n2. 失败 → 包装成 Node 入队尾；\n3. 自旋看前驱是不是头节点，是就再 tryAcquire，不是就 LockSupport.park() 挂起；\n4. 前驱释放锁时唤醒它。\n\n共享模式：tryAcquireShared 返回剩余量，>=0 表示成功且传播唤醒后面一片（Semaphore/CountDownLatch）。\n\n模板方法：子类只实现 tryAcquire/tryRelease（独占）或 tryAcquireShared/tryReleaseShared（共享），排队、挂起、唤醒的模板逻辑 AQS 全包。\n\n基于 AQS 的类：ReentrantLock、ReentrantReadWriteLock、Semaphore、CountDownLatch、ThreadPoolExecutor 的 Worker。\n\n口述模板：「AQS = volatile state + FIFO 等待队列 + 模板方法。子类只定义抢资源的语义（tryAcquire），排队挂起唤醒全由 AQS 管。独占模式给锁用，共享模式给闭锁信号量用，懂这一个类就懂大半个 JUC。」\n\n面试加分点：能画 Node 的 waitStatus 流转（尤其 SIGNAL=-1 表示「我挂了，记得叫醒下一个」）、讲清为什么头节点是空哨兵，是高分细节。"
+      },
+      {
+        "id": "java-conc-008",
+        "title": "ReentrantLock 和 ReentrantReadWriteLock 是如何实现的？",
+        "difficulty": "中等",
+        "tags": ["Java", "并发", "JUC"],
+        "answer": "一句话本质：ReentrantLock 是「state 当重入计数」的独占锁；ReentrantReadWriteLock 把 32 位 state 拆成高 16 位读锁计数 + 低 16 位写锁计数，用一把 AQS 同时管共享和独占。\n\nReentrantLock 实现：\n- state=0 表示无人持有；lock() → CAS(0,1) 成功即持锁；\n- 同线程再来 → state+1（可重入），解锁减回 0 才真正释放；\n- 非公平锁：新来的先直接 CAS 抢，省排队开销、吞吐高；\n- 公平锁：先查队列有没有先行者（hasQueuedPredecessors），有才排——吞吐低但无饥饿。\n\nReentrantReadWriteLock：\n- 写锁 = 独占模式，持写锁线程独占全部 state；\n- 读锁 = 共享模式，多读线程共享，state 高 16 位累加；\n- **锁降级**：持写锁时可再拿读锁，释放写锁后只剩读锁（反向升级不行，会死等）；\n- 适合读多写少——缓存读、配置读场景吞吐远高于互斥锁。\n\n```java\n// 锁降级示例\nrw.writeLock().lock();\ntry {\n    update(data);\n    rw.readLock().lock();      // 锁内拿读锁\n} finally {\n    rw.writeLock().unlock();   // 释放写锁，只剩读锁 → 降级完成\n}\n```\n\n局限：高读并发下写线程可能写饥饿，JDK8 的 **StampedLock** 加了乐观读（tryOptimisticRead 不排队，事后 validate）进一步优化。\n\n口述模板：「ReentrantLock 靠 AQS state 记重入次数，分公平/非公平；读写锁把 state 劈两半，高 16 位读低 16 位写，读共享写互斥支持锁降级，读多写少优选，写饥饿升级 StampedLock。」\n\n面试加分点：公平锁的 hasQueuedPredecessors 判定、锁降级动机（写完立刻读，中间不能被别的写线程插队）是面试官常追问的亮点。"
+      },
+      {
+        "id": "java-conc-009",
+        "title": "ThreadLocal 的原理是什么？为什么会内存泄漏？",
+        "difficulty": "中等",
+        "tags": ["Java", "并发", "ThreadLocal"],
+        "answer": "一句话本质：ThreadLocal 让每个线程持有变量的独立副本——每个 Thread 内置一张 ThreadLocalMap，以 ThreadLocal 对象为 key、Entry 弱引用存储，用空间换隔离避免加锁。\n\n结构：\n```java\nclass Thread {\n    ThreadLocal.ThreadLocalMap threadLocals; // 每线程一份\n}\nstatic class Entry extends WeakReference<ThreadLocal<?>> {\n    Object value;\n}\n```\n\n- set/get：拿当前线程的 threadLocals，以 this(ThreadLocal) 为 key 存取；\n- 哈希冲突用线性探测（开放寻址），不是链表；\n- Entry 的 key 是弱引用、value 是强引用——泄漏的根源就在这。\n\n内存泄漏机理：\n- 弱引用 key 在 GC 后变 null，但 value 还强引用着；\n- 线程池里线程不死 → 这个 Entry 永远清不掉 → value 泄漏；\n- get/set/remove 时会顺手清 null key 的 Entry，是补救不是根治。\n\n最佳实践：\n- 用完必须 remove()，放 finally 里；\n- ThreadLocal 声明为 private static final——全局一份 key，避免多实例多 Entry；\n- 线程池场景尤其注意（线程复用导致脏数据，不只是泄漏）。\n\n典型应用：SimpleDateFormat 线程隔离、用户上下文/TraceId 透传、Spring RequestContextHolder、事务 Connection 绑定。\n\n跨线程传值：InheritableThreadLocal 在创建子线程时拷贝，但线程池复用失效 → 阿里 TransmittableThreadLocal（TTL）解决。\n\n口述模板：「ThreadLocal 是每线程一张 Map 的副本机制，key 弱引用 value 强引用，线程不死就漏，必须用完 remove。进阶答 InheritableThreadLocal 和 TTL 解决线程池下上下文传递。」\n\n面试加分点：指出「key 泄漏不严重（弱引用会清），真正漏的是 value 和 Entry 本身」，以及 Netty 的 FastThreadLocal 用数组下标代替哈希的优化变体。"
+      },
+      {
+        "id": "java-conc-010",
+        "title": "线程池的七大参数是什么？execute 的执行流程是怎样的？",
+        "difficulty": "中等",
+        "tags": ["Java", "并发", "线程池"],
+        "answer": "一句话本质：ThreadPoolExecutor 用「核心线程常驻 + 队列缓冲 + 救兵线程兜底」的三段式调度，七大参数控制什么时候起新线程、什么时候排队、什么时候拒绝。\n\n七大参数：\n1. **corePoolSize**：常驻核心线程数（默认不超时）；\n2. **maximumPoolSize**：最大线程数 = 核心 + 救兵；\n3. **keepAliveTime**：救兵线程空闲存活时间；\n4. **unit**：keepAliveTime 的时间单位；\n5. **workQueue**：任务缓冲队列；\n6. **threadFactory**：造线程（命名、守护线程）；\n7. **handler**：拒绝策略。\n\n执行流程（execute 三段式，核心考点）：\n1. 当前线程数 < corePoolSize → 直接新建核心线程执行；\n2. 已满核心 → 任务进 workQueue 排队；\n3. 队列也满 → 继续新建线程直到 maximumPoolSize；\n4. 到 max 还满 → 触发拒绝策略。\n\n注意：**先排队再扩线程**！配无界队列时 maxPoolSize 永远用不上（隐患）。\n\nctl 字段：AtomicInteger 高三位记 runState、低 29 位记 workerCount，一次 CAS 同时改状态+计数。\n\nWorker：继承 AQS 的工作线程，run() 里循环 getTask() 取任务跑，取不到超时则线程回收。\n\n常用预置池及隐患（阿里手册不推荐直接用）：\n- newFixedThreadPool：LinkedBlockingQueue 无界 → OOM 风险；\n- newCachedThreadPool：max=Integer.MAX → 无限起线程；\n- newSingleThreadExecutor / newScheduledThreadPool：同理。\n\n口述模板：「线程池七参数，执行流程记三段——不满核心先起线程、核心满进队列、队列满起救兵、救兵满走拒绝。重点是先排队后扩人这个反直觉顺序。」\n\n面试加分点：讲 allowCoreThreadTimeOut(true) 让核心线程也超时、prestartAllCoreThreads() 预热、ctl 位运算设计巧思。"
+      },
+      {
+        "id": "java-conc-011",
+        "title": "线程池的四种拒绝策略是什么？线程池大小如何设置？",
+        "difficulty": "中等",
+        "tags": ["Java", "并发", "线程池"],
+        "answer": "一句话本质：四种拒绝策略应对「队列和 max 都满」的兜底场景；线程数没有银弹，按 CPU 密集/IO 密集分别估算，核心是压测 + 监控 + 可动态调整。\n\n四种内置拒绝策略（RejectedExecutionHandler）：\n1. **AbortPolicy（默认）**：抛 RejectedExecutionException，适合不容丢任务的场景，把决策抛给上游；\n2. **CallerRunsPolicy**：让提交任务的线程自己跑，天然降速形成反压，常用保底方案；\n3. **DiscardPolicy**：静默丢弃，适合可丢失的日志/监控类；\n4. **DiscardOldestPolicy**：丢队列头最老任务再重试提交，慎用（可能丢重要任务）。\n\n也可自定义 handler，比如落盘/MQ 兜底重试。\n\n线程数怎么估：\n- **CPU 密集**（计算、序列化）：N_cpu + 1，避免上下文切换；\n- **IO 密集**（DB、RPC、文件）：N_cpu × (1 + 平均等待/平均计算)，经验值 2×N_cpu 起步，等越久开越多；\n- **混合型**：拆两个池子隔离，别混用。\n\n生产实践：\n- 核心数/最大数分开设，突发流量靠救兵；\n- 队列要有界（LinkedBlockingQueue 定长）防 OOM；\n- 自定义 ThreadFactory 命名，出问题好定位；\n- 配监控（队列深度、活跃线程、拒绝数），参考美团动态线程池思路——核心参数可热更新；\n- 不同业务池子隔离，避免一个业务打满拖死全局。\n\n```java\nnew ThreadPoolExecutor(4, 8, 60L, TimeUnit.SECONDS,\n    new LinkedBlockingQueue<>(200),\n    new ThreadFactoryBuilder().setNameFormat(\"biz-pool-%d\").build(),\n    new ThreadPoolExecutor.CallerRunsPolicy());\n```\n\n口述模板：「拒绝策略四种——抛异常、调用者跑、丢新的、丢最老。线程数没有固定答案：CPU 密集≈核数，IO 密集看等待占比，实际以压测+监控为准，大厂做法是参数可动态调整。」\n\n面试加分点：提「CallerRunsPolicy 是天然反压」「队列无界是 OOM 元凶」，能背美团动态线程池方案加分。"
+      },
+      {
+        "id": "java-conc-012",
+        "title": "CountDownLatch、CyclicBarrier、Semaphore 有什么区别？各用在什么场景？",
+        "difficulty": "中等",
+        "tags": ["Java", "并发", "JUC"],
+        "answer": "一句话本质：三个都是共享模式同步器——CountDownLatch 是一次性倒计数门闩，CyclicBarrier 是可复用的回合制栅栏，Semaphore 是限流令牌，各管一件事。\n\n| 维度 | CountDownLatch | CyclicBarrier | Semaphore |\n|------|---------------|---------------|-----------|\n| 语义 | N 个任务完成才放行 | N 个线程到齐才一起放行 | 控制同时进入的并发数 |\n| state 含义 | 剩余倒数 | 还差几个到齐 | 剩余许可 |\n| 是否可复用 | 一次性 | 可循环（Generation） | 许可可反复获取归还 |\n| 典型动作 | countDown()/await() | await() 满员自动放行 | acquire()/release() |\n\n场景：\n- **CountDownLatch**：主线程等 N 个子任务全做完再汇总；服务启动等所有依赖就绪。\n- **CyclicBarrier**：N 个线程各算一部分，到齐后合并（并行分治各线程到位触发下一步）；可传 Runnable 当 barrierAction。\n- **Semaphore**：限流——数据库连接数、限制并发调第三方接口；可选公平模式。\n\n注意事项：\n- CyclicBarrier 某个线程中断/超时会让整个 Generation 失败（BrokenBarrierException），其他线程全被叫醒报错；\n- Semaphore 的 release() 不校验是不是 acquire 来的，乱调会让许可变多；\n- CountDownLatch 的 await() 最好带超时，防下游任务挂死。\n\n口述模板：「一个等任务做完（Latch，一次性）、一个等人到齐（Barrier，可复用）、一个管并发配额（Semaphore）。记『倒数闩、回合栅、令牌桶』三个意象就不会错。」\n\n面试加分点：说出 Latch 和 Semaphore 底层是 AQS tryAcquireShared 的变体；而 CyclicBarrier 其实是 ReentrantLock + Condition 实现（不是纯 AQS state 玩法），是冷知识。"
+      },
+      {
+        "id": "java-conc-013",
+        "title": "CompletableFuture 如何做异步任务编排？",
+        "difficulty": "中等",
+        "tags": ["Java", "并发", "异步"],
+        "answer": "一句话本质：CompletableFuture 是 JDK8 的异步编排工具——把任务扔到线程池异步跑，用链式 API 描述任务间依赖（串行/并行/汇聚），解决 Future.get() 只能干等的痛点。\n\n三大类用法：\n- **创建**：supplyAsync（有返回值）/ runAsync（无返回值），默认用 ForkJoinPool.commonPool，建议传自定义线程池。\n- **串行/转换**：thenApply（同步转换）、thenApplyAsync（切线程池）、thenCompose（拉平嵌套 Future）、thenAccept/thenRun（消费结果）。\n- **并行汇聚**：thenCombine（两个都完合并）、allOf（全部完）、anyOf（任一完）。\n\n```java\nCompletableFuture<Integer> price = CompletableFuture.supplyAsync(() -> getPrice(), pool);\nCompletableFuture<Integer> stock = CompletableFuture.supplyAsync(() -> getStock(), pool);\nprice.thenCombine(stock, (p, s) -> p * s)\n     .thenAccept(total -> log(total))\n     .exceptionally(ex -> { handle(ex); return null; });\n```\n\n异常处理：\n- exceptionally：捕获前面任意阶段异常，给兜底值；\n- handle：正常/异常都能处理（BiFunction）；\n- whenComplete：只观察不改造结果；\n- 不调 get()/join() 时异常会静默吞掉，链尾挂 exceptionally 很重要。\n\n对比 Future：Future 只能 get() 阻塞等单任务；CF 支持回调、链式、多任务编排，本质是任务 + CompletionStage 拼成的 DAG。\n\n踩坑点：\n- 不传线程池默认走 commonPool（和 parallelStream 共享，容易互相拖死），生产必须传自定义池；\n- join() 和 get() 都阻塞，join 抛非受检异常；\n- thenApply 和 thenApplyAsync 的区别：前者沿用上一个线程，后者换池。\n\n口述模板：「CF 把 Future 升级成可编排的异步流水线——supplyAsync 起任务，thenApply/thenCombine/allOf 编依赖，exceptionally 收尾兜底，关键是记得自定义线程池别用 commonPool。」\n\n面试加分点：提 CompletionStage 接口定义了近 40 个方法、JDK9 加的 orTimeout/completeOnTimeout 超时控制。"
+      },
+      {
+        "id": "java-conc-014",
+        "title": "什么是 JMM 内存模型？happens-before 规则有哪些？",
+        "difficulty": "困难",
+        "tags": ["Java", "并发", "JMM"],
+        "answer": "一句话本质：JMM（Java 内存模型）是规范——规定多线程下变量读写如何同步，屏蔽 CPU 缓存差异；happens-before 是这套规范的偏序承诺：A happens-before B 意味着 A 的结果对 B 可见且 A 排在 B 之前。\n\n抽象模型：\n- **主内存**：所有线程共享的变量主存；\n- **工作内存**：每线程一份缓存（对应 CPU 缓存/寄存器）；\n- 线程通信必须经主内存，工作内存之间不可见。\n\n八大原子操作：lock/unlock、read/load、use/assign、store/write，规范工作内存↔主内存交互。\n\n重排序三个来源：编译器优化、CPU 乱序执行、缓存系统；JMM 用内存屏障约束。\n\nhappens-before 核心规则（背这几条就够）：\n1. **程序次序**：单线程内前面的操作 hb 后面的；\n2. **锁规则**：unlock hb 之后对同一锁的 lock；\n3. **volatile**：写 volatile hb 之后对同一变量的读；\n4. **传递性**：A hb B、B hb C，则 A hb C；\n5. **线程启动**：start() hb 新线程内所有操作；\n6. **线程终止**：线程内所有操作 hb join() 返回；\n7. **中断**：interrupt() hb 检测到中断；\n8. **对象终结**：构造结束 hb finalize()。\n\n意义：有了 hb 规则，程序员不用懂 CPU 缓存——能找到 hb 关系，可见性就有保证；找不到就自己加锁/volatile。\n\nas-if-serial：单线程语义下允许重排但结果不变；多线程下靠 hb 规则约束。\n\n口述模板：「JMM 定义主内存/工作内存抽象解决可见性和有序性；happens-before 是它的承诺规则——记锁、volatile、start/join、传递性四条主线，写代码时按规则找可见性依据。」\n\n面试加分点：讲「JSR-133 把 JMM 写进 Java 5」、举 DCL 单例作为 hb 规则的实际应用——重排破坏 hb 就是 bug 根源。"
+      },
+      {
+        "id": "java-conc-015",
+        "title": "AtomicInteger 和 LongAdder 的原理是什么？高并发下选哪个？",
+        "difficulty": "中等",
+        "tags": ["Java", "并发", "原子类"],
+        "answer": "一句话本质：AtomicInteger 是 CAS 自旋的单变量原子类，低争用下轻快；高并发下所有线程抢同一变量导致大量空转，LongAdder 把热点拆成 Cell[] 数组分段累加，拿空间换吞吐。\n\nAtomicInteger 原理：\n- volatile int value 保证可见性；\n- Unsafe/VarHandle 的 compareAndSwapInt 原子更新；\n- getAndIncrement() 等 CAS 失败就自旋重试。\n\n瓶颈：高并发时 N 个线程 CAS 同一内存地址，MESI 缓存行疯狂失效 + 自旋，O(N) 冲突开销。\n\nLongAdder 设计（Striped64）：\n- base（long）+ Cell[] 数组：无竞争直接 CAS base；\n- 有竞争把线程按 hash 散到不同 Cell 各自 CAS，冲突面变小；\n- sum() = base + Σcells，是弱一致性快照（求和瞬间不锁，可能略滞后）；\n- Cell 数组动态扩容，@Contended 注解防伪共享（false sharing）——每个 Cell 独占一条缓存行。\n\n怎么选：\n- 低并发/需精确结果：AtomicInteger、AtomicLong；\n- 高并发计数器、监控指标、限流计数：LongAdder、LongAccumulator（后者可自定义累加函数）。\n\n```java\nLongAdder counter = new LongAdder();\ncounter.increment();         // 内部散列到某个 Cell\nlong total = counter.sum();  // 汇总 base + 各 Cell\n```\n\n注意：sum() 不是强一致读——求和途中有并发写入会漏；要严格一致只能加锁或暂停写。\n\n口述模板：「Atomic 类靠 CAS 单点更新，低并发好用、高并发热点竞争。LongAdder 化整为零——base + Cell 数组分段累加，牺牲一点强一致性换吞吐，是 JDK8 专为计数器做的优化。」\n\n面试加分点：说出 false sharing（两变量挤在同一条 64B 缓存行互相失效）和 @sun.misc.Contended 填充、分段思想与 ConcurrentHashMap JDK7 Segment 的渊源。"
+      },
+      {
+        "id": "java-conc-016",
+        "title": "死锁产生的条件是什么？如何排查和定位？",
+        "difficulty": "中等",
+        "tags": ["Java", "并发", "死锁"],
+        "answer": "一句话本质：死锁是线程互相持有对方要的锁谁也不放手——必须同时满足四个条件：互斥、持有并等待、不可剥夺、循环等待，破坏任意一个就能预防。\n\n产生条件（Coffman 四条件）：\n1. **互斥**：资源一次只能一个线程占用；\n2. **持有并等待**：拿着一个锁还去申请第二个；\n3. **不可剥夺**：锁只能持有者释放，不能被抢；\n4. **循环等待**：A 等 B 的、B 等 A 的形成环。\n\n经典代码：\n```java\nsynchronized (lockA) {\n    synchronized (lockB) { ... }   // 线程1：A→B\n}\nsynchronized (lockB) {\n    synchronized (lockA) { ... }   // 线程2：B→A，环闭合了\n}\n```\n\n排查定位：\n- **jstack <pid>**：直接输出 Found 1 deadlock，给出锁持有链；\n- **jconsole / VisualVM**：线程面板点「检测死锁」；\n- **ThreadMXBean.findDeadlockedThreads()**：程序内自检；\n- Arthas：thread -b 一键找死锁线程。\n\n预防手段：\n- **统一加锁顺序**：所有线程按固定顺序取锁（按对象 hash 排序），破坏循环等待——最有效；\n- **tryLock 超时**：拿不到就放弃已拿的，破坏持有并等待；\n- **减小锁粒度**：能不加第二把就不加；\n- **开放调用**：锁内不调外部方法/回调，防反向加锁。\n\n修复恢复：线上死锁一般只能重启或 kill 线程；数据库死锁会自动检测回滚代价小的事务。\n\n口述模板：「死锁四条件记『互斥、持等、不剥、环』；排查首选 jstack 看 Found deadlock；预防核心是统一加锁顺序 + tryLock 超时，从根上拆环。」\n\n面试加分点：提哲学家就餐模型、银行家算法思想（资源分配图判环），以及 ReentrantLock 死锁排查时 dump 的 ownable synchronizer 信息。"
+      },
+      {
+        "id": "java-conc-017",
+        "title": "wait/notify 和 await/signal 有什么区别？什么是虚假唤醒？",
+        "difficulty": "中等",
+        "tags": ["Java", "并发"],
+        "answer": "一句话本质：wait/notify 是 synchronized 配套的等待-通知机制（对象监视器上），await/signal 是 ReentrantLock + Condition 的条件队列版；两者都可能被无理由唤醒，所以必须 while 循环复查条件——这就是虚假唤醒防御。\n\n两套 API 对应：\n| synchronized 体系 | Lock 体系 |\n|------------------|----------|\n| obj.wait() | condition.await() |\n| obj.notify() | condition.signal() |\n| obj.notifyAll() | condition.signalAll() |\n| 单一等待队列 | 可建多个 Condition |\n\n规则：\n- wait/notify 必须在 synchronized 块内调（否则 IllegalMonitorStateException）——要先持监视器；\n- wait() 释放锁并挂起；notify() 只唤醒一个且不释放锁，线程退出 synchronized 才真正让出；\n- await/signal 同理要在 lock() 保护的代码里调。\n\n虚假唤醒（spurious wakeup）：\n- POSIX/JVM 允许线程没被 notify 也从 wait 返回（信号、底层实现原因）；\n- 防御方法：**while 而不是 if** 检查条件——\n```java\nsynchronized (queue) {\n    while (queue.isEmpty()) {   // 不是 if！\n        queue.wait();\n    }\n    queue.take();\n}\n```\n用 if 的话，被虚假唤醒后不再检查直接消费空队列 → bug。\n\n生产者消费者闭环：满了 wait 生产者、空了 wait 消费者，put/take 后 notifyAll 唤醒对面；用 Lock 可拆 notFull/notEmpty 两个 Condition 精准唤醒，避免 notifyAll 全场起哄。\n\n口述模板：「wait/notify 是监视器的等待通知，await/signal 是 Lock 条件队列的对应物，都要持锁调用。重点是虚假唤醒——wait/await 返回不代表条件成立，必须 while 循环复查。」\n\n面试加分点：能手写标准生产者-消费者 while 循环版；提「notify 不释放锁」和「signal 把节点从条件队列移到同步队列」的细节很加分。"
+      },
+      {
+        "id": "java-conc-018",
+        "title": "ForkJoinPool 是什么？work stealing 工作窃取如何运作？",
+        "difficulty": "困难",
+        "tags": ["Java", "并发", "线程池"],
+        "answer": "一句话本质：ForkJoinPool 是为分治任务设计的线程池——大任务递归拆小任务并行算，工作窃取（work stealing）让空闲线程从别的线程队列尾部偷任务，把 CPU 用满。\n\n核心组件：\n- **ForkJoinTask**：轻量任务抽象，RecursiveTask（有返回值）/ RecursiveAction（无返回值）；\n- **fork()**：把子任务放进当前线程 deque 头部异步执行；\n- **join()**：等子任务结果并合并；\n- **WorkQueue**：每个工作线程一个双端队列。\n\n工作窃取机制：\n- 自己队列的任务从**头部**取（LIFO，利于缓存局部性）；\n- 空闲线程从**别人队列尾部**偷（FIFO，偷最老的任务——通常粒度最大，能养活一串活）；\n- 头取尾偷天然减少两端竞争，局部性和均衡性兼得。\n\n```java\nclass SumTask extends RecursiveTask<Long> {\n    protected Long compute() {\n        if (end - start < THRESHOLD) return sumDirect();\n        int mid = (start + end) / 2;\n        SumTask left = new SumTask(start, mid);\n        SumTask right = new SumTask(mid, end);\n        left.fork();                            // 异步执行左半\n        return right.compute() + left.join();   // 右半自己算 + 等左半\n    }\n}\n```\n\n适用与坑：\n- 适合 CPU 密集的递归拆分计算（归并、大数组处理）；\n- **不适合 IO 任务**：线程阻塞时窃取失效，任务堆积；\n- parallelStream 底层用 commonPool（公共池，默认核数-1），业务混用会互相拖死；\n- ManagedBlocker 机制缓解阻塞，但不彻底。\n\n与普通线程池差异：ThreadPoolExecutor 是「队列 + 线程」消费模型；FJP 是「每线程一个队列 + 互相偷」的分治模型。\n\n口述模板：「FJP 专为分治设计，fork 拆、join 合；每线程一个双端队列，自己从头拿、别人从尾偷，负载自动均衡。只干 CPU 密集活，IO 任务和 commonPool 混用都是坑。」\n\n面试加分点：讲「为什么从尾部偷」（大任务在尾部、减少竞争）、commonPool 风险，能提 ManagedBlocker 是加分项。"
+      },
+      {
+        "id": "java-conc-019",
+        "title": "虚拟线程（Virtual Thread）和平台线程有什么区别？",
+        "difficulty": "中等",
+        "tags": ["Java", "并发", "虚拟线程"],
+        "answer": "一句话本质：虚拟线程（JDK21 正式，JEP 444）是 JVM 调度的轻量线程——一个平台线程（OS 线程）可挂载成千上万个虚拟线程，阻塞时自动卸载，让「一线程一请求」模型重获新生。\n\n平台线程 vs 虚拟线程：\n| 维度 | 平台线程 | 虚拟线程 |\n|------|---------|---------|\n| 调度者 | 操作系统 | JVM |\n| 栈内存 | ~1MB 固定 | 几百字节起步，动态伸缩 |\n| 数量级 | 数千 | 百万级 |\n| 创建成本 | 高（系统调用） | 极低（堆对象） |\n| 阻塞代价 | 占住 OS 线程 | 自动 unmount 释放载体线程 |\n\n原理：Continuation + 调度器——虚拟线程跑在载体平台线程（carrier）上，遇 IO 阻塞把栈状态存回堆（mount/unmount），释放载体线程干别的；调度默认走 ForkJoinPool。\n\n创建：\n```java\nThread vt = Thread.startVirtualThread(() -> handle(req));\nExecutors.newVirtualThreadPerTaskExecutor(); // 每任务一个虚拟线程\nThread.ofVirtual().name(\"vt-\").start(runnable);\n```\n\n适用与禁忌：\n- **适合**：大量 IO 阻塞任务（HTTP 服务、DB 调用）——取代线程池大小调优的烦恼；\n- **不适合**：CPU 密集（不会变快）；\n- **pinning 坑**：synchronized 内阻塞会钉住载体线程（JDK24 JEP 491 已修复）；\n- **ThreadLocal 大对象**：百万线程 × 大对象 = 内存炸。\n\n配套：结构化并发 StructuredTaskScope（JDK21 预览）把子任务当作用域管理，失败级联取消，配合虚拟线程是完整方案。\n\n口述模板：「虚拟线程把线程从 OS 资源变成 JVM 堆对象，可创建百万级、阻塞自动卸载载体线程，让同步写法获得异步性能。注意 pinning 和 ThreadLocal 滥用两个坑，CPU 密集任务不适用。」\n\n面试加分点：讲 mount/unmount 机制、pinning 及 JDK24 修复、对比 Kotlin 协程/Go goroutine 的异同（都是用户态调度，但 vt 不改编程模型，旧代码直接受益）。"
+      },
+      {
+        "id": "java-conc-020",
+        "title": "并发编程的三大特性是什么？各自靠什么手段保证？",
+        "difficulty": "简单",
+        "tags": ["Java", "并发", "JMM"],
+        "answer": "一句话本质：并发 bug 归结为三个特性被破坏——原子性（操作不可分割）、可见性（改动对别人可见）、有序性（执行顺序不被重排），JUC 的所有工具都是在补这三块。\n\n| 特性 | 破坏来源 | 保证手段 |\n|------|---------|---------|\n| 原子性 | 线程切换打断复合操作（i++） | synchronized、Lock、AtomicXxx(CAS)、LongAdder |\n| 可见性 | CPU 缓存/工作内存不刷新 | volatile、synchronized（解锁刷主存）、final 字段、Lock |\n| 有序性 | 编译器/CPU 重排 | volatile（内存屏障）、synchronized 临界区天然串行 |\n\n逐个看：\n- **原子性**：i++ 是读-改-写三步，多线程下丢更新。synchronized 保证临界区整体原子；CAS 保证单变量读-改-写原子。\n- **可见性**：线程 A 改了值还在自己工作内存里，B 读到旧值。volatile 强制刷回/从主存读；synchronized 在 unlock 前把工作内存同步回主存、lock 时失效本地缓存。\n- **有序性**：instance = new Singleton() 被重排成「先赋引用后初始化」就是 DCL 单例的经典坑。volatile 写前/读后插内存屏障，禁止相关指令穿越。\n\n三者关系：\n- synchronized/锁一个顶三（临界区串行执行天然全保证），代价大；\n- volatile 只管后两个；\n- CAS 只管原子性（靠 volatile 补可见性）。\n\nhappens-before 是「快速判断可见性的规则」——能建立 hb 关系就不用管底层细节。\n\n口述模板：「三大特性对应三类问题：原子性靠锁/CAS、可见性靠 volatile/锁的主存同步、有序性靠 volatile 屏障和 hb 规则。JUC 全家桶可以按『解决哪个特性』来分类记忆。」\n\n面试加分点：能举例每个特性被破坏的真实 bug（丢更新、脏读、DCL 半初始化对象），并说清「为什么 synchronized 能同时保三个」——内存语义全在 lock/unlock 的 JMM 约定里。"
+      }
+    ]
+  }
+]
