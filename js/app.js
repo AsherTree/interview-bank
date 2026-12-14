@@ -27,6 +27,45 @@
   var TAGS = {};               // bank -> [tag]
   var mock = null;             // 模拟面试进行中的状态
   var mockTimer = null;
+  var aiMock = null;           // AI 面试状态
+  var aiTimer = null;
+  var recog = null;            // 语音识别实例
+
+  // ============ LLM 配置 ============
+  var LLM_PRESETS = {
+    pollinations: { name: 'Pollinations（免费，无需Key）', url: 'https://text.pollinations.ai/', model: 'openai', noKey: true, raw: true },
+    dashscope: { name: '阿里百炼 DashScope（有免费额度）', url: 'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions', model: 'qwen-plus', noKey: false },
+    ollama: { name: 'Ollama 本地模型', url: 'http://localhost:11434/v1/chat/completions', model: 'qwen2.5:7b', noKey: true },
+    custom: { name: '自定义 OpenAI 兼容接口', url: '', model: '', noKey: false }
+  };
+  function llmCfg() {
+    var c = store('ib_llm');
+    if (!c.provider) c = { provider: 'pollinations', url: LLM_PRESETS.pollinations.url, model: LLM_PRESETS.pollinations.model, key: '' };
+    return c;
+  }
+  function saveLlmCfg(c) { store('ib_llm', c); }
+  function callLLM(messages) {
+    var c = llmCfg(), p = LLM_PRESETS[c.provider] || LLM_PRESETS.custom;
+    var url = c.url || p.url;
+    if (!url) return Promise.reject(new Error('请先在下方配置 AI 接口'));
+    var headers = { 'Content-Type': 'application/json' };
+    if (c.key) headers['Authorization'] = 'Bearer ' + c.key;
+    var body = p.raw
+      ? { messages: messages, model: c.model || p.model, private: true }
+      : { model: c.model || p.model, messages: messages, temperature: 0.4, max_tokens: 1200 };
+    return fetch(url, { method: 'POST', headers: headers, body: JSON.stringify(body) })
+      .then(function (r) {
+        if (!r.ok) return r.text().then(function (t) { throw new Error('接口错误 ' + r.status + '：' + t.slice(0, 120)); });
+        return p.raw ? r.text() : r.json().then(function (d) {
+          return d.choices && d.choices[0] && d.choices[0].message ? d.choices[0].message.content : '';
+        });
+      });
+  }
+  function parseLLMJson(text) {
+    var m = String(text || '').match(/\{[\s\S]*\}/);
+    if (!m) return null;
+    try { return JSON.parse(m[0]); } catch (e) { return null; }
+  }
 
   // ============ 存储 ============
   function store(key, val) {
@@ -142,6 +181,9 @@
   function nav(hash) { location.hash = hash; }
   function route() {
     if (mockTimer) { clearInterval(mockTimer); mockTimer = null; }
+    if (aiTimer) { clearInterval(aiTimer); aiTimer = null; }
+    if (recog) { try { recog.abort(); } catch (e) {} recog = null; }
+    if (window.speechSynthesis) speechSynthesis.cancel();
     var h = location.hash.slice(2) || '';
     var parts = h.split('/');
     if (!isLoggedIn() && parts[0] !== 'login') { renderLogin(); return; }
@@ -153,6 +195,7 @@
       case 'q': renderQuestion(parts[1]); break;
       case 'marked': renderMarked(); break;
       case 'mock': renderMock(parts[1]); break;
+      case 'aimock': renderAiMock(parts[1]); break;
       default: renderHome();
     }
   }
@@ -437,40 +480,105 @@
   }
 
   // ============ 模拟面试 ============
-  var mockCfg = { bank: 'java', count: 10, diff: '' };
+  var mockCfg = { mode: 'ai', bank: 'java', count: 8, diff: '', position: 'Java后端开发' };
+  var POSITIONS = { 'Java后端开发': 'java', 'AI应用工程师': 'ai' };
 
   function renderMock(sub) {
     if (sub === 'run' && mock) return renderMockRun();
     if (sub === 'result' && mock && mock.done) return renderMockResult();
     // 设置页
+    var c = llmCfg();
     var bankOpts = Object.keys(BANKS).map(function (k) {
       return '<option value="' + k + '"' + (mockCfg.bank === k ? ' selected' : '') + '>' + BANKS[k].name + '</option>';
     }).join('');
+    var posOpts = Object.keys(POSITIONS).map(function (p) {
+      return '<option' + (mockCfg.position === p ? ' selected' : '') + '>' + p + '</option>';
+    }).join('');
+    var presetOpts = Object.keys(LLM_PRESETS).map(function (k) {
+      return '<option value="' + k + '"' + (c.provider === k ? ' selected' : '') + '>' + LLM_PRESETS[k].name + '</option>';
+    }).join('');
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+
     document.getElementById('app').innerHTML = shell(
-      '<div class="card mock-setup"><h2 style="margin-bottom:6px">模拟面试</h2>' +
-      '<div class="desc" style="color:var(--text-2);font-size:13px;margin-bottom:20px">随机抽题作答，逐题自评并生成面试报告</div>' +
+      '<div class="card mock-setup"><h2 style="margin-bottom:16px">模拟面试</h2>' +
+      '<div class="mode-cards">' +
+      '<div class="mode-card' + (mockCfg.mode === 'ai' ? ' on' : '') + '" data-mode="ai"><h4>AI 面试官</h4><p>AI 扮演面试官逐题提问，语音作答转文字，实时评分并生成面试报告</p></div>' +
+      '<div class="mode-card' + (mockCfg.mode === 'self' ? ' on' : '') + '" data-mode="self"><h4>自主刷题</h4><p>随机抽题，自行作答后对照参考答案手动自评</p></div>' +
+      '</div>' +
+      '<div id="aiCfg"' + (mockCfg.mode === 'ai' ? '' : ' style="display:none"') + '>' +
+      '<div class="form-item"><label>面试岗位</label><select id="mPos">' + posOpts + '</select></div>' +
+      '<div class="form-item"><label>面试题量</label><select id="mCount">' +
+      [5, 8, 10].map(function (n) { return '<option' + (mockCfg.count === n ? ' selected' : '') + '>' + n + ' 题</option>'; }).join('') + '</select></div>' +
+      (SR ? '' : '<div class="llm-status err">当前浏览器不支持语音识别，请使用 Chrome/Edge 打开；也可以打字作答</div>') +
+      '<div class="llm-cfg"><label style="font-size:13px;color:var(--text-2)">AI 大模型接口</label>' +
+      '<div class="row" style="margin-top:8px"><div class="form-item"><label>接口</label><select id="llmProvider">' + presetOpts + '</select></div>' +
+      '<div class="form-item"><label>模型</label><input id="llmModel" type="text" value="' + esc(c.model || '') + '" placeholder="模型名"></div></div>' +
+      '<div class="row"><div class="form-item"><label>接口地址</label><input id="llmUrl" type="text" value="' + esc(c.url || '') + '" placeholder="https://..."></div>' +
+      '<div class="form-item"><label>API Key（保存在本机）</label><input id="llmKey" type="password" value="' + esc(c.key || '') + '" placeholder="sk-..."></div></div>' +
+      '<button class="btn sm" id="btnTestLlm">测试连接</button><span class="llm-status" id="llmStatus"></span></div></div>' +
+      '<div id="selfCfg"' + (mockCfg.mode === 'self' ? '' : ' style="display:none"') + '>' +
       '<div class="form-item"><label>选择题库</label><select id="mBank">' + bankOpts + '</select></div>' +
-      '<div class="form-item"><label>抽题数量</label><select id="mCount">' +
+      '<div class="form-item"><label>抽题数量</label><select id="mCount2">' +
       [5, 10, 15, 20].map(function (n) { return '<option' + (mockCfg.count === n ? ' selected' : '') + '>' + n + ' 题</option>'; }).join('') + '</select></div>' +
       '<div class="form-item"><label>难度范围</label><select id="mDiff"><option value="">不限</option>' +
-      DIFFS.map(function (d) { return '<option' + (mockCfg.diff === d ? ' selected' : '') + '>' + d + '</option>'; }).join('') + '</select></div>' +
-      '<button class="btn primary" id="btnStart" style="margin-top:8px">开始面试 →</button></div>', '#/mock');
+      DIFFS.map(function (d) { return '<option' + (mockCfg.diff === d ? ' selected' : '') + '>' + d + '</option>'; }).join('') + '</select></div></div>' +
+      '<button class="btn primary" id="btnStart" style="margin-top:14px">开始面试 →</button></div>', '#/mock');
 
-    document.getElementById('btnStart').onclick = function () {
-      mockCfg.bank = document.getElementById('mBank').value;
-      mockCfg.count = parseInt(document.getElementById('mCount').value, 10);
-      mockCfg.diff = document.getElementById('mDiff').value;
-      var pool = QUESTIONS.filter(function (q) {
-        return q.bank === mockCfg.bank && (!mockCfg.diff || q.difficulty === mockCfg.diff);
-      });
-      if (!pool.length) { alert('该条件下没有题目'); return; }
-      mock = {
-        bank: mockCfg.bank,
-        ids: shuffle(pool).slice(0, Math.min(mockCfg.count, pool.length)).map(function (q) { return q.id; }),
-        idx: 0, grades: {}, elapsed: 0, qStart: 0, done: false
+    document.querySelectorAll('.mode-card').forEach(function (el) {
+      el.onclick = function () {
+        mockCfg.mode = el.dataset.mode;
+        document.getElementById('aiCfg').style.display = mockCfg.mode === 'ai' ? '' : 'none';
+        document.getElementById('selfCfg').style.display = mockCfg.mode === 'self' ? '' : 'none';
+        document.querySelectorAll('.mode-card').forEach(function (x) { x.classList.toggle('on', x === el); });
       };
-      nav('#/mock/run');
+    });
+    document.getElementById('llmProvider').onchange = function (e) {
+      var p = LLM_PRESETS[e.target.value];
+      document.getElementById('llmUrl').value = p.url;
+      document.getElementById('llmModel').value = p.model;
     };
+    document.getElementById('btnTestLlm').onclick = function () {
+      saveLlmFromForm();
+      var st = document.getElementById('llmStatus');
+      st.className = 'llm-status'; st.textContent = ' 测试中…';
+      callLLM([{ role: 'user', content: '回复ok即可' }]).then(function () {
+        st.className = 'llm-status ok'; st.textContent = ' 连接成功';
+      }).catch(function (e) {
+        st.className = 'llm-status err'; st.textContent = ' 失败：' + e.message;
+      });
+    };
+    document.getElementById('btnStart').onclick = function () {
+      saveLlmFromForm();
+      if (mockCfg.mode === 'self') {
+        mockCfg.bank = document.getElementById('mBank').value;
+        mockCfg.count = parseInt(document.getElementById('mCount2').value, 10);
+        mockCfg.diff = document.getElementById('mDiff').value;
+        var pool = QUESTIONS.filter(function (q) {
+          return q.bank === mockCfg.bank && (!mockCfg.diff || q.difficulty === mockCfg.diff);
+        });
+        if (!pool.length) { alert('该条件下没有题目'); return; }
+        mock = {
+          bank: mockCfg.bank,
+          ids: shuffle(pool).slice(0, Math.min(mockCfg.count, pool.length)).map(function (q) { return q.id; }),
+          idx: 0, grades: {}, elapsed: 0, qStart: 0, done: false
+        };
+        nav('#/mock/run');
+      } else {
+        mockCfg.position = document.getElementById('mPos').value;
+        mockCfg.count = parseInt(document.getElementById('mCount').value, 10);
+        startAiMock();
+      }
+    };
+  }
+  function saveLlmFromForm() {
+    var p = document.getElementById('llmProvider');
+    if (!p) return;
+    saveLlmCfg({
+      provider: p.value,
+      url: document.getElementById('llmUrl').value.trim(),
+      model: document.getElementById('llmModel').value.trim(),
+      key: document.getElementById('llmKey').value.trim()
+    });
   }
 
   function renderMockRun() {
@@ -568,6 +676,249 @@
       mock = { bank: mock.bank, ids: weak, idx: 0, grades: {}, elapsed: 0, done: false };
       nav('#/mock/run');
     };
+  }
+
+  // ============ AI 面试 ============
+  function startAiMock() {
+    var bank = POSITIONS[mockCfg.position] || 'java';
+    var techCount = Math.max(1, mockCfg.count - 2); // 前2题为自我介绍+项目经历
+    var pool = shuffle(QUESTIONS.filter(function (q) { return q.bank === bank; }));
+    var plan = [
+      { kind: 'intro', title: '请做一个3-5分钟的自我介绍。' },
+      { kind: 'project', title: '请详细介绍一个你负责过的项目：业务背景、技术架构、你解决的核心难点和最终效果。' }
+    ];
+    pool.slice(0, techCount).forEach(function (q) { plan.push({ kind: 'tech', qid: q.id, title: q.title }); });
+    aiMock = {
+      position: mockCfg.position, bank: bank, plan: plan, idx: 0,
+      msgs: [], evals: {}, elapsed: 0, muted: false, busy: false, done: false
+    };
+    var opening = '欢迎参加' + mockCfg.position + '岗位的模拟面试。我是今天的面试官，已经仔细阅读了您的简历和岗位要求。' +
+      '接下来我们将进行约' + plan.length * 4 + '分钟的面试，总共' + plan.length + '个问题，' +
+      '包括自我介绍、项目经历、技术问题等环节。请放松心情，展现您最真实的一面。\n' +
+      '【第1题】' + plan[0].title;
+    pushMsg('ai', opening);
+    nav('#/aimock');
+  }
+  function pushMsg(role, text) { aiMock.msgs.push({ role: role, text: text }); }
+  function curQ() { return aiMock.plan[aiMock.idx]; }
+
+  function renderAiMock(sub) {
+    if (!aiMock) return nav('#/mock');
+    if (sub === 'result' && aiMock.done) return renderAiReport();
+    var msgsHtml = aiMock.msgs.map(function (m) {
+      var evalHtml = '';
+      if (m.evalFor) {
+        var e = aiMock.evals[m.evalFor];
+        if (e) evalHtml = '<div class="msg-eval"><span class="score">本题 ' + e.score + '/10</span>' +
+          esc(e.comment || '') + (e.suggestion ? '<span class="sug">建议：' + esc(e.suggestion) + '</span>' : '') + '</div>';
+      }
+      return '<div class="msg ' + m.role + '">' +
+        '<div><div class="msg-avatar">' + (m.role === 'ai' ? 'AI' : '我') + '</div></div>' +
+        '<div><div class="msg-name">' + (m.role === 'ai' ? 'AI面试官' : '我') + '</div>' +
+        '<div class="msg-body">' + esc(m.text) + '</div>' + evalHtml + '</div></div>';
+    }).join('');
+    var q = curQ(), qNo = aiMock.idx + 1;
+    var speaking = aiMock._speaking;
+
+    document.getElementById('app').innerHTML = shell(
+      '<div class="aimock-layout"><div class="card chat-area">' +
+      '<div style="display:flex;justify-content:space-between;font-size:13px;color:var(--text-3);margin-bottom:10px">' +
+      '<span>' + esc(aiMock.position) + ' · 第 ' + qNo + ' / ' + aiMock.plan.length + ' 题</span>' +
+      '<span class="mock-timer" id="aiTimer">00:00</span></div>' +
+      '<div class="progress" style="margin-bottom:14px"><div class="bar" style="width:' + Math.round((aiMock.idx) * 100 / aiMock.plan.length) + '%"></div></div>' +
+      '<div class="chat-list" id="chatList">' + msgsHtml +
+      (aiMock.busy ? '<div class="msg ai"><div><div class="msg-avatar">AI</div></div><div><div class="msg-name">AI面试官</div><div class="msg-body" style="color:var(--text-3)">正在思考…</div></div></div>' : '') +
+      '</div>' +
+      '<div class="chat-input"><textarea id="ansInput" placeholder="点击麦克风开始语音作答，也可以直接打字；说完点发送" rows="2"></textarea>' +
+      '<button class="mic-btn" id="btnMic" title="语音输入">🎤</button>' +
+      '<button class="btn primary" id="btnSend"' + (aiMock.busy ? ' disabled' : '') + '>发送</button></div>' +
+      '</div>' +
+      '<div class="ai-side"><div class="card ai-face">' +
+      '<div class="face-avatar' + (speaking ? ' speaking' : '') + '" id="faceAvatar">AI</div>' +
+      '<div class="face-name">AI面试官</div>' +
+      '<div class="face-status' + (speaking ? ' on' : '') + '" id="faceStatus">' + (speaking ? '正在提问…' : '等待你的回答') + '</div></div>' +
+      '<div class="card tips-card"><h4>面试提示</h4>' +
+      '<p>当面试官提问完毕，即可开始回答。可以语音作答（自动转文字）或直接打字。</p>' +
+      '<p>回答尽量说清楚思路和细节，面试官会按表达内容评分并给出建议。</p></div>' +
+      '<div class="card mock-controls">' +
+      '<button class="btn sm" id="btnMute">' + (aiMock.muted ? '🔇 已静音' : '🔊 面试官语音：开') + '</button>' +
+      '<button class="btn sm danger-ghost" id="btnEndAi">结束面试</button></div>' +
+      '</div></div>', '#/mock');
+
+    var list = document.getElementById('chatList');
+    list.scrollTop = list.scrollHeight;
+    var input = document.getElementById('ansInput');
+
+    aiTimer = setInterval(function () {
+      var el = document.getElementById('aiTimer');
+      if (el) el.textContent = fmtTime(aiMock.elapsed + Math.floor((Date.now() - aiMock._t0) / 1000));
+    }, 1000);
+    if (!aiMock._t0) aiMock._t0 = Date.now();
+
+    document.getElementById('btnMute').onclick = function () {
+      aiMock.muted = !aiMock.muted;
+      if (aiMock.muted && window.speechSynthesis) speechSynthesis.cancel();
+      renderAiMock();
+    };
+    document.getElementById('btnEndAi').onclick = function () {
+      if (confirm('确定结束面试吗？将生成当前面试报告')) finishAiMock();
+    };
+    document.getElementById('btnMic').onclick = function () { toggleRec(input); };
+    document.getElementById('btnSend').onclick = function () { submitAnswer(input.value.trim()); };
+    input.onkeydown = function (e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submitAnswer(input.value.trim()); } };
+
+    if (!aiMock._greeted) { aiMock._greeted = true; speak(aiMock.msgs[0].text); }
+  }
+
+  // ---- 语音识别 ----
+  function toggleRec(input) {
+    var btn = document.getElementById('btnMic');
+    if (recog) { recog.stop(); return; }
+    var SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SR) { alert('当前浏览器不支持语音识别，请用 Chrome/Edge 打开，或直接打字'); return; }
+    recog = new SR();
+    recog.lang = 'zh-CN';
+    recog.continuous = true;
+    recog.interimResults = true;
+    var base = input.value ? input.value + ' ' : '';
+    recog.onresult = function (e) {
+      var fin = '', inter = '';
+      for (var i = 0; i < e.results.length; i++) {
+        if (e.results[i].isFinal) fin += e.results[i][0].transcript;
+        else inter += e.results[i][0].transcript;
+      }
+      input.value = base + fin + inter;
+    };
+    recog.onend = function () { recog = null; btn.classList.remove('rec'); };
+    recog.onerror = function (e) {
+      recog = null; btn.classList.remove('rec');
+      if (e.error === 'not-allowed') alert('麦克风权限被拒绝，请在浏览器地址栏允许麦克风权限');
+    };
+    try { recog.start(); btn.classList.add('rec'); }
+    catch (e) { recog = null; }
+  }
+
+  // ---- TTS ----
+  function speak(text) {
+    if (aiMock.muted || !window.speechSynthesis) return;
+    speechSynthesis.cancel();
+    var u = new SpeechSynthesisUtterance(text.replace(/【|】/g, ''));
+    u.lang = 'zh-CN'; u.rate = 1.05;
+    var v = speechSynthesis.getVoices().find(function (x) { return /zh|中文|Chinese/i.test(x.lang + x.name); });
+    if (v) u.voice = v;
+    aiMock._speaking = true;
+    u.onend = u.onerror = function () { aiMock._speaking = false; var s = document.getElementById('faceStatus'); if (s) { s.textContent = '等待你的回答'; s.classList.remove('on'); } var a = document.getElementById('faceAvatar'); if (a) a.classList.remove('speaking'); };
+    speechSynthesis.speak(u);
+  }
+
+  // ---- 作答提交 & 评分 ----
+  function submitAnswer(text) {
+    if (!text || aiMock.busy) return;
+    if (recog) { recog.stop(); }
+    var q = curQ();
+    var msg = { role: 'user', text: text };
+    msg.evalFor = q.kind === 'tech' ? aiMock.idx : null;
+    aiMock.msgs.push(msg);
+    aiMock.busy = true;
+    renderAiMock();
+
+    var ref = q.qid && QMAP[q.qid] ? QMAP[q.qid].answer.slice(0, 1500) : '';
+    var next = aiMock.plan[aiMock.idx + 1];
+    var sys = '你是一位' + aiMock.position + '岗位的资深技术面试官，正在进行模拟面试。' +
+      '候选人刚回答了第' + (aiMock.idx + 1) + '题（共' + aiMock.plan.length + '题）。' +
+      '严格输出JSON：{"score":0-10的整数,"comment":"对回答的一句话评价","suggestion":"一条具体改进建议","reply":"面试官接下来说的话"}。' +
+      'reply要求：先简短承接（"好的"/"明白了"等，可带一句追问或纠正），再自然抛出下一题。' +
+      (next ? '下一题是【第' + (aiMock.idx + 2) + '题】' + next.title : '这是最后一题，reply只需做结束语并告知将生成面试报告。');
+    var usr = '题目：' + q.title + (ref ? '\n参考答案：' + ref : '') + '\n候选人回答：' + text;
+
+    callLLM([{ role: 'system', content: sys }, { role: 'user', content: usr }]).then(function (raw) {
+      if (aiMock.done) return;
+      var d = parseLLMJson(raw) || {};
+      if (q.kind === 'tech') {
+        aiMock.evals[aiMock.idx] = {
+          score: Math.max(0, Math.min(10, parseInt(d.score) || 0)),
+          comment: d.comment || '', suggestion: d.suggestion || ''
+        };
+      }
+      var reply = d.reply || '好的。' + (next ? '【第' + (aiMock.idx + 2) + '题】' + next.title : '本次面试到此结束，下面为你生成面试报告。');
+      pushMsg('ai', reply);
+      aiMock.idx++;
+      aiMock.busy = false;
+      if (aiMock.idx >= aiMock.plan.length) { finishAiMock(); return; }
+      renderAiMock();
+      speak(reply);
+    }).catch(function (e) {
+      if (aiMock.done) return;
+      var reply = '好的。' + (next ? '【第' + (aiMock.idx + 2) + '题】' + next.title : '本次面试到此结束，下面为你生成面试报告。');
+      pushMsg('ai', reply);
+      aiMock.msgs.push({ role: 'ai', text: '（评分接口暂时不可用：' + e.message + '，本题未评分）' });
+      aiMock.idx++;
+      aiMock.busy = false;
+      if (aiMock.idx >= aiMock.plan.length) { finishAiMock(); return; }
+      renderAiMock();
+      speak(reply);
+    });
+  }
+
+  function finishAiMock() {
+    aiMock.elapsed += Math.floor((Date.now() - aiMock._t0) / 1000);
+    aiMock.done = true;
+    if (window.speechSynthesis) speechSynthesis.cancel();
+    nav('#/aimock/result');
+  }
+
+  function renderAiReport() {
+    var evals = aiMock.evals;
+    var techItems = aiMock.plan.map(function (p, i) { return { p: p, i: i }; }).filter(function (x) { return x.p.kind === 'tech'; });
+    var scored = techItems.filter(function (x) { return evals[x.i]; });
+    var avg = scored.length ? Math.round(scored.reduce(function (s, x) { return s + evals[x.i].score; }, 0) * 10 / scored.length) : 0;
+    var rows = aiMock.plan.map(function (p, i) {
+      var e = evals[i];
+      var userAns = '';
+      for (var m = 0; m < aiMock.msgs.length; m++) { if (aiMock.msgs[m].evalFor === i) { userAns = aiMock.msgs[m].text; break; } }
+      var gt = p.kind === 'intro' ? '自我介绍' : p.kind === 'project' ? '项目经历' : (e ? '评分 ' + e.score : '未评分');
+      var cls = p.kind === 'tech' ? (e ? (e.score >= 7 ? 'known' : e.score >= 4 ? 'fuzzy' : 'unknown') : 'none') : 'known';
+      return '<div class="mock-result-row"><span class="grade-pill ' + cls + '">' + gt + '</span>' +
+        '<div style="flex:1"><a' + (p.qid ? ' href="#/q/' + p.qid + '"' : '') + '>' + esc(p.title) + '</a>' +
+        (e ? '<div style="font-size:12px;color:var(--text-2);margin-top:2px">' + esc(e.comment) +
+          (e.suggestion ? ' · 建议：' + esc(e.suggestion) : '') + '</div>' : '') +
+        (userAns ? '<div style="font-size:12px;color:var(--text-3);margin-top:2px">你的回答：' + esc(userAns.slice(0, 80)) + (userAns.length > 80 ? '…' : '') + '</div>' : '') +
+        '</div></div>';
+    }).join('');
+
+    document.getElementById('app').innerHTML = shell(
+      '<div class="card"><h2 style="text-align:center;margin-bottom:4px">面试报告</h2>' +
+      '<div style="text-align:center;color:var(--text-2);font-size:13px">' + esc(aiMock.position) + ' · ' + aiMock.plan.length + ' 题 · 用时 ' + fmtTime(aiMock.elapsed) + '</div>' +
+      '<div class="mock-summary"><div class="ms"><div class="n">' + avg + '</div><div class="t">技术题均分(10分制)</div></div>' +
+      '<div class="ms"><div class="n">' + scored.length + '</div><div class="t">已评分</div></div>' +
+      '<div class="ms"><div class="n">' + (techItems.length - scored.length) + '</div><div class="t">未评分</div></div></div>' +
+      '<div id="aiOverall" style="text-align:center;color:var(--text-3);font-size:13px;margin-bottom:16px">正在生成总体评价…</div>' +
+      '<div style="display:flex;gap:10px;justify-content:center;margin-bottom:20px;flex-wrap:wrap">' +
+      '<button class="btn primary" id="btnAgain">再来一轮</button>' +
+      '<button class="btn ghost" onclick="location.hash=\'#/\'">回首页</button></div>' +
+      '<div class="section-title">逐题回顾</div>' + rows + '</div>', '#/mock');
+
+    document.getElementById('btnAgain').onclick = function () { aiMock = null; nav('#/mock'); };
+
+    // 异步生成总评
+    var transcript = aiMock.msgs.map(function (m) { return (m.role === 'ai' ? '面试官' : '候选人') + '：' + m.text; }).join('\n').slice(0, 6000);
+    callLLM([
+      { role: 'system', content: '你是技术面试评估专家。根据下面的面试记录，用中文输出JSON：{"overall":"2-3句总体评价","strengths":["优点1","优点2"],"improvements":["改进点1","改进点2"]}。面试岗位：' + aiMock.position },
+      { role: 'user', content: transcript }
+    ]).then(function (raw) {
+      var d = parseLLMJson(raw);
+      var el = document.getElementById('aiOverall');
+      if (!el) return;
+      if (d) {
+        el.style.color = 'var(--text-2)';
+        el.innerHTML = '<b>总评：</b>' + esc(d.overall || '') +
+          (d.strengths && d.strengths.length ? '<br><b>亮点：</b>' + esc(d.strengths.join('；')) : '') +
+          (d.improvements && d.improvements.length ? '<br><b>待改进：</b>' + esc(d.improvements.join('；')) : '');
+        el.style.textAlign = 'left';
+        el.style.maxWidth = '640px';
+        el.style.margin = '0 auto 16px';
+      } else el.textContent = '';
+    }).catch(function () { var el = document.getElementById('aiOverall'); if (el) el.textContent = ''; });
   }
 
   // ============ 启动 ============
