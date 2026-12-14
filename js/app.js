@@ -177,7 +177,7 @@
   function renderLogin() {
     document.getElementById('app').innerHTML =
       '<div class="login-wrap"><div class="card login-card">' +
-      '<h1>面试<em>刷题</em></h1><div class="sub">Java · AI Agent 面试题库（无会员限制）</div>' +
+      '<h1>面试<em>刷题</em></h1>' +
       '<div class="login-error" id="loginErr"></div>' +
       '<div class="form-item"><label>用户名</label><input id="loginUser" type="text" autocomplete="username" placeholder="请输入用户名"></div>' +
       '<div class="form-item"><label>密码</label><input id="loginPass" type="password" autocomplete="current-password" placeholder="请输入密码"></div>' +
@@ -233,7 +233,7 @@
       }).join('') + '</div>' : '';
 
     document.getElementById('app').innerHTML = shell(
-      '<div class="hero"><h2>你好，lava 👋</h2><p>Java 后端 + AI Agent 面试题库，全部题目免费开放，随时开刷。</p></div>' +
+      '<div class="hero"><h2>题库</h2></div>' +
       '<div class="bank-grid">' + cards + '</div>' + histHtml, '#/');
     document.querySelectorAll('.bank-card').forEach(function (c) {
       c.onclick = function () { nav('#/bank/' + c.dataset.bank); };
@@ -308,9 +308,9 @@
 
     document.getElementById('app').innerHTML = shell(
       '<div class="bank-header"><div><h2>' + b.icon + ' ' + b.name + '</h2><div class="desc">' + b.desc + '</div></div>' +
-      '<div class="actions"><button class="btn primary" id="btnPractice">▶ 开始刷题</button>' +
-      '<button class="btn" id="btnMock">🎯 模拟面试</button>' +
-      '<button class="btn" id="btnExport">⬇ 导出标记题</button></div></div>' +
+      '<div class="actions"><button class="btn primary" id="btnPractice">开始刷题</button>' +
+      '<button class="btn" id="btnMock">模拟面试</button>' +
+      '<button class="btn" id="btnExport">导出标记题</button></div></div>' +
       '<div class="bank-layout">' + side +
       '<div><div class="filters">' +
       '<input type="text" id="fKw" placeholder="搜索题目 / 标签…" value="' + esc(f.kw) + '">' +
@@ -353,7 +353,7 @@
   function exportMarked(bank) {
     var mk = marks();
     var qs = QUESTIONS.filter(function (q) { return mk[q.id] && (!bank || q.bank === bank); });
-    if (!qs.length) { alert('还没有标记题目，先在题目页点 ★ 标记'); return; }
+    if (!qs.length) { alert('暂无标记题目'); return; }
     var md = '# 标记题目（' + qs.length + ' 题）\n\n';
     qs.forEach(function (q, i) {
       md += '## ' + (i + 1) + '. ' + q.title + '\n\n难度：' + q.difficulty + ' ｜ 分类：' + q.category +
@@ -422,11 +422,11 @@
         '<td>' + diffBadge(q.difficulty) + '</td><td>' + tagsHtml(q.tags) + '</td>' +
         '<td><button class="btn danger-ghost sm" data-id="' + q.id + '">取消</button></td></tr>';
     }).join('');
-    if (!rows) rows = '<tr><td colspan="6"><div class="empty">还没有标记题目 —— 在题目页点 ★ 即可加入标记列表</div></td></tr>';
+    if (!rows) rows = '<tr><td colspan="6"><div class="empty">暂无标记题目，可在题目页点击 ★ 标记</div></td></tr>';
 
     document.getElementById('app').innerHTML = shell(
-      '<div class="bank-header"><div><h2>★ 标记题目</h2><div class="desc">重点题、易错题集中复习，支持导出 Markdown 文档</div></div>' +
-      '<div class="actions"><button class="btn" id="btnExportAll">⬇ 导出全部标记题</button></div></div>' +
+      '<div class="bank-header"><div><h2>标记题目</h2><div class="desc">重点题、易错题集中复习，支持导出 Markdown 文档</div></div>' +
+      '<div class="actions"><button class="btn" id="btnExportAll">导出全部标记题</button></div></div>' +
       '<div class="card" style="padding:8px 14px"><table class="qtable"><thead><tr><th>#</th><th>题目</th><th>题库</th><th>难度</th><th>标签</th><th></th></tr></thead>' +
       '<tbody>' + rows + '</tbody></table></div>', '#/marked');
 
@@ -447,8 +447,8 @@
       return '<option value="' + k + '"' + (mockCfg.bank === k ? ' selected' : '') + '>' + BANKS[k].name + '</option>';
     }).join('');
     document.getElementById('app').innerHTML = shell(
-      '<div class="card mock-setup"><h2 style="margin-bottom:6px">🎯 模拟面试</h2>' +
-      '<div class="desc" style="color:var(--text-2);font-size:13px;margin-bottom:20px">随机抽题，先口述作答再对答案自评，最后出面试报告</div>' +
+      '<div class="card mock-setup"><h2 style="margin-bottom:6px">模拟面试</h2>' +
+      '<div class="desc" style="color:var(--text-2);font-size:13px;margin-bottom:20px">随机抽题作答，逐题自评并生成面试报告</div>' +
       '<div class="form-item"><label>选择题库</label><select id="mBank">' + bankOpts + '</select></div>' +
       '<div class="form-item"><label>抽题数量</label><select id="mCount">' +
       [5, 10, 15, 20].map(function (n) { return '<option' + (mockCfg.count === n ? ' selected' : '') + '>' + n + ' 题</option>'; }).join('') + '</select></div>' +
@@ -483,7 +483,7 @@
       '<div class="progress" style="margin-bottom:20px"><div class="bar" style="width:' + Math.round(mock.idx * 100 / mock.ids.length) + '%"></div></div>' +
       '<h2 style="font-size:19px;margin-bottom:10px">' + esc(q.title) + '</h2>' +
       '<div class="q-meta">' + diffBadge(q.difficulty) + tagsHtml(q.tags) + '<span class="tag">' + esc(q.category) + '</span></div>' +
-      '<p style="color:var(--text-2);font-size:13px;margin:14px 0">💡 先自己口述作答，想好再点开参考答案对照</p>' +
+      '<p style="color:var(--text-2);font-size:13px;margin:14px 0">先自行作答，再查看参考答案对照</p>' +
       (revealed
         ? '<div class="answer-body" style="border-top:1px dashed var(--border);padding-top:14px">' + renderMd(q.answer) + '</div>' +
           '<div style="display:flex;gap:10px;justify-content:center;margin-top:22px;flex-wrap:wrap">' +
@@ -548,7 +548,7 @@
         '<a href="#/q/' + id + '">' + esc(q.title) + '</a></div>';
     }).join('');
     document.getElementById('app').innerHTML = shell(
-      '<div class="card"><h2 style="text-align:center;margin-bottom:4px">📋 面试报告</h2>' +
+      '<div class="card"><h2 style="text-align:center;margin-bottom:4px">面试报告</h2>' +
       '<div style="text-align:center;color:var(--text-2);font-size:13px">' + BANKS[mock.bank].name + ' · ' + mock.ids.length + ' 题 · 用时 ' + fmtTime(mock.elapsed) + '</div>' +
       '<div class="mock-summary"><div class="ms"><div class="n">' + score + '</div><div class="t">综合得分</div></div>' +
       '<div class="ms"><div class="n known">' + cnt.known + '</div><div class="t">会了</div></div>' +
@@ -564,7 +564,7 @@
     document.getElementById('btnAgain').onclick = function () { mock = null; nav('#/mock'); };
     document.getElementById('btnRetryWeak').onclick = function () {
       var weak = mock.ids.filter(function (id) { var gr = g[id]; return gr === 'fuzzy' || gr === 'unknown'; });
-      if (!weak.length) { alert('没有模糊或不会的题，全部拿下 🎉'); return; }
+      if (!weak.length) { alert('没有模糊或不会的题'); return; }
       mock = { bank: mock.bank, ids: weak, idx: 0, grades: {}, elapsed: 0, done: false };
       nav('#/mock/run');
     };
